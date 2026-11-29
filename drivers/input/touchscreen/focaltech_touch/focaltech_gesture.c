@@ -34,6 +34,7 @@
 * 1.Included header files
 *****************************************************************************/
 #include "focaltech_core.h"
+#include <linux/input/op_gesture.h>
 #if FTS_GESTURE_EN
 /******************************************************************************
 * Private constant and macro definitions using #define
@@ -192,6 +193,17 @@ void fts_gesture_enable(bool enable)
 	mutex_unlock(&input_dev->mutex);
 }
 
+static int fts_op_gesture_enable(bool enable)
+{
+	/* the suspend path must not see this change while the screen is off */
+	if (fts_data->suspended)
+		return -EBUSY;
+
+	fts_gesture_enable(enable);
+	fts_data->lpwg_mode = enable;
+	return 0;
+}
+
 /************************************************************************
 * Name: fts_gesture_buf_show
 *  Brief:
@@ -270,28 +282,34 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
 	FTS_INFO("fts gesture_id==0x%x ", gesture_id);
 	switch (gesture_id) {
 	case GESTURE_LEFT:
-		gesture = KEY_GESTURE_LEFT;
+		op_gesture_report(input_dev, OP_GESTURE_PREV);
+		gesture = -1;
 		break;
 	case GESTURE_RIGHT:
-		gesture = KEY_GESTURE_RIGHT;
+		op_gesture_report(input_dev, OP_GESTURE_NEXT);
+		gesture = -1;
 		break;
 	case GESTURE_UP:
 		gesture = KEY_GESTURE_UP;
 		break;
 	case GESTURE_DOWN:
-		gesture = KEY_GESTURE_DOWN;
+		op_gesture_report(input_dev, OP_GESTURE_PAUSE);
+		gesture = -1;
 		break;
 	case GESTURE_DOUBLECLICK:
-		gesture = KEY_GESTURE_U;
+		gesture = op_gesture_double_tap_allowed() ? KEY_GESTURE_U : -1;
 		break;
 	case GESTURE_O:
-		gesture = KEY_GESTURE_O;
+		op_gesture_report(input_dev, OP_GESTURE_O);
+		gesture = -1;
 		break;
 	case GESTURE_W:
-		gesture = KEY_GESTURE_W;
+		op_gesture_report(input_dev, OP_GESTURE_W);
+		gesture = -1;
 		break;
 	case GESTURE_M:
-		gesture = KEY_GESTURE_M;
+		op_gesture_report(input_dev, OP_GESTURE_M);
+		gesture = -1;
 		break;
 	case GESTURE_E:
 		gesture = KEY_GESTURE_E;
@@ -300,10 +318,12 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
 		gesture = KEY_GESTURE_L;
 		break;
 	case GESTURE_S:
-		gesture = KEY_GESTURE_S;
+		op_gesture_report(input_dev, OP_GESTURE_S);
+		gesture = -1;
 		break;
 	case GESTURE_V:
-		gesture = KEY_GESTURE_V;
+		op_gesture_report(input_dev, OP_GESTURE_V);
+		gesture = -1;
 		break;
 	case GESTURE_Z:
 		gesture = KEY_GESTURE_Z;
@@ -581,6 +601,9 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
 	fts_create_gesture_sysfs(client);
 	fts_gesture_data.mode = DISABLE;
 	fts_gesture_data.active = DISABLE;
+
+	input_set_capability(input_dev, EV_KEY, KEY_F4);
+	op_gesture_init(fts_op_gesture_enable);
 
 	FTS_FUNC_EXIT();
 	return 0;

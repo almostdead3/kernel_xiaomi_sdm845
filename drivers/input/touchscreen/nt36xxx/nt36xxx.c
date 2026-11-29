@@ -33,6 +33,7 @@
 #include <linux/fb.h>
 #endif
 
+#include <linux/input/op_gesture.h>
 #include "nt36xxx.h"
 #ifdef CONFIG_TOUCHSCREEN_NT36xxx_ESD_PROTECT
 #include <linux/jiffies.h>
@@ -695,15 +696,16 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 			break;
 		case GESTURE_WORD_W:
 			NVT_LOG("Gesture : Word-W.\n");
-			keycode = gesture_key_array[1];
+			op_gesture_report(ts->input_dev, OP_GESTURE_W);
 			break;
 		case GESTURE_WORD_V:
 			NVT_LOG("Gesture : Word-V.\n");
-			keycode = gesture_key_array[2];
+			op_gesture_report(ts->input_dev, OP_GESTURE_V);
 			break;
 		case GESTURE_DOUBLE_CLICK:
 			NVT_LOG("Gesture : Double Click.\n");
-			keycode = gesture_key_array[3];
+			if (op_gesture_double_tap_allowed())
+				keycode = gesture_key_array[3];
 			break;
 		case GESTURE_WORD_Z:
 			NVT_LOG("Gesture : Word-Z.\n");
@@ -711,11 +713,11 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 			break;
 		case GESTURE_WORD_M:
 			NVT_LOG("Gesture : Word-M.\n");
-			keycode = gesture_key_array[5];
+			op_gesture_report(ts->input_dev, OP_GESTURE_M);
 			break;
 		case GESTURE_WORD_O:
 			NVT_LOG("Gesture : Word-O.\n");
-			keycode = gesture_key_array[6];
+			op_gesture_report(ts->input_dev, OP_GESTURE_O);
 			break;
 		case GESTURE_WORD_e:
 			NVT_LOG("Gesture : Word-e.\n");
@@ -723,7 +725,7 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 			break;
 		case GESTURE_WORD_S:
 			NVT_LOG("Gesture : Word-S.\n");
-			keycode = gesture_key_array[8];
+			op_gesture_report(ts->input_dev, OP_GESTURE_S);
 			break;
 		case GESTURE_SLIDE_UP:
 			NVT_LOG("Gesture : Slide UP.\n");
@@ -731,15 +733,15 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 			break;
 		case GESTURE_SLIDE_DOWN:
 			NVT_LOG("Gesture : Slide DOWN.\n");
-			keycode = gesture_key_array[10];
+			op_gesture_report(ts->input_dev, OP_GESTURE_PAUSE);
 			break;
 		case GESTURE_SLIDE_LEFT:
 			NVT_LOG("Gesture : Slide LEFT.\n");
-			keycode = gesture_key_array[11];
+			op_gesture_report(ts->input_dev, OP_GESTURE_PREV);
 			break;
 		case GESTURE_SLIDE_RIGHT:
 			NVT_LOG("Gesture : Slide RIGHT.\n");
-			keycode = gesture_key_array[12];
+			op_gesture_report(ts->input_dev, OP_GESTURE_NEXT);
 			break;
 		default:
 			break;
@@ -1540,83 +1542,17 @@ static struct attribute *nvt_attr_group[] = {
     NULL
 };
 
-static struct nvt_ts_data *ts_g = NULL;
-static struct proc_dir_entry *prEntry_tp = NULL;
-
-#define PAGESIZE 512
-
-#define BIT7 (0x1 << 7)
-
-int DouTap_gesture = 0; //"double tap"
-
-static ssize_t tp_gesture_read_func(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
+#if WAKEUP_GESTURE
+static int nvt_op_gesture_enable(bool enable)
 {
-	int ret = 0;
-	char page[PAGESIZE];
-	struct nvt_ts_data *ts = ts_g;
-	if(!ts)
-		return ret;
-	NVT_LOG("gesture enable is: %d\n", ts->gesture_enable);
-	ret = sprintf(page, "%d\n", ts->gesture_enable);
-	ret = simple_read_from_buffer(user_buf, count, ppos, page, strlen(page));
-	return ret;
+	/* the suspend path must not see this change while the screen is off */
+	if (!bTouchIsAwake)
+		return -EBUSY;
+
+	ts->gesture_enabled = enable;
+	return 0;
 }
-
-static ssize_t tp_gesture_write_func(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
-{
-	char buf[10];
-	struct nvt_ts_data *ts = ts_g;
-	int write_value;
-	if(!ts)
-		return count;
-	if( count > 2 || ts->is_suspended)
-		return count;
-	if( copy_from_user(buf, buffer, count) ){
-		NVT_ERR("%s: read proc input error.\n", __func__);
-		return count;
-	}
-	NVT_LOG("%s write [0x%x]\n",__func__,buf[0]);
-
-    DouTap_gesture = (buf[0] & BIT7)?1:0; //double tap
-
-	if(DouTap_gesture)
-	{
-		ts->gesture_enable = 1;
-		write_value = 1;
-	}
-	else
-    {
-        ts->gesture_enable = 0;
-		write_value = 0;
-    }
-	ts->gesture_enabled = write_value;
-
-	return count;
-}
-static const struct file_operations tp_gesture_proc_fops = {
-	.write = tp_gesture_write_func,
-	.read =  tp_gesture_read_func,
-	.open = simple_open,
-	.owner = THIS_MODULE,
-};
-
-int nvt_gesture_proc_init(void)
-{
-	int ret = 0;
-	struct proc_dir_entry *prEntry_tmp  = NULL;
-	prEntry_tp = proc_mkdir("touchpanel", NULL);
-	if( prEntry_tp == NULL ){
-		ret = -ENOMEM;
-		NVT_LOG("Couldn't create touchpanel\n");
-	}
-
-	prEntry_tmp = proc_create( "gesture_enable", 0666, prEntry_tp, &tp_gesture_proc_fops);
-	if(prEntry_tmp == NULL){
-		ret = -ENOMEM;
-        NVT_LOG("Couldn't create gesture_enable\n");
-	}
-    return ret;
-}
+#endif
 
 /*******************************************************
 Description:
@@ -1642,7 +1578,6 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 
 	ts->client = client; 
 	i2c_set_clientdata(client, ts);
-	ts_g = ts;
 	ts->is_suspended = 0;
 
 	//---parse dts---
@@ -1739,7 +1674,10 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 	}
 #endif
 
-	nvt_gesture_proc_init();
+#if WAKEUP_GESTURE
+	input_set_capability(ts->input_dev, EV_KEY, KEY_F4);
+	op_gesture_init(nvt_op_gesture_enable);
+#endif
 
 #if WAKEUP_GESTURE
 	for (retry = 0; retry < ARRAY_SIZE(gesture_key_array); retry++) {
