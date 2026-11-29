@@ -95,6 +95,12 @@ struct fts_gesture_st {
 /*****************************************************************************
 * Static variables
 *****************************************************************************/
+#define BIT7 (0x1 << 7)
+#define DouTap 1 // double tap
+
+static int DouTap_gesture = 0; //"double tap"
+static uint32_t gesture_upload;
+static struct proc_dir_entry *prEntry_tp = NULL;
 static struct fts_gesture_st fts_gesture_data;
 
 /*****************************************************************************
@@ -192,6 +198,51 @@ void fts_gesture_enable(bool enable)
 	mutex_unlock(&input_dev->mutex);
 }
 
+static ssize_t tp_gesture_read_func(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
+{
+	char page[8];
+	int ret = sprintf(page, "%d\n", DouTap_gesture);
+
+	return simple_read_from_buffer(user_buf, count, ppos, page, ret);
+}
+
+static ssize_t tp_gesture_write_func(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
+{
+	char buf[10];
+
+	if (count > 3 || fts_data->suspended)
+		return count;
+	if (copy_from_user(buf, buffer, count))
+		return count;
+
+	DouTap_gesture = (buf[0] & BIT7)?1:0; //double tap
+	fts_gesture_enable(DouTap_gesture);
+	fts_data->lpwg_mode = DouTap_gesture;
+
+	return count;
+}
+
+static ssize_t coordinate_proc_read_func(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
+{
+	char page[48];
+	int ret = sprintf(page, "%d,0:0,0:0,0:0,0:0,0:0,0:0,0\n", gesture_upload);
+
+	return simple_read_from_buffer(user_buf, count, ppos, page, ret);
+}
+
+static const struct file_operations tp_gesture_proc_fops = {
+	.write = tp_gesture_write_func,
+	.read =  tp_gesture_read_func,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+};
+
+static const struct file_operations coordinate_proc_fops = {
+	.read =  coordinate_proc_read_func,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+};
+
 /************************************************************************
 * Name: fts_gesture_buf_show
 *  Brief:
@@ -282,7 +333,8 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
 		gesture = KEY_GESTURE_DOWN;
 		break;
 	case GESTURE_DOUBLECLICK:
-		gesture = KEY_GESTURE_U;
+		gesture_upload = DouTap;
+		gesture = DouTap_gesture ? KEY_F4 : KEY_GESTURE_U;
 		break;
 	case GESTURE_O:
 		gesture = KEY_GESTURE_O;
@@ -581,6 +633,13 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
 	fts_create_gesture_sysfs(client);
 	fts_gesture_data.mode = DISABLE;
 	fts_gesture_data.active = DISABLE;
+
+	input_set_capability(input_dev, EV_KEY, KEY_F4);
+	prEntry_tp = proc_mkdir("touchpanel", NULL);
+	if (prEntry_tp) {
+		proc_create("gesture_enable", 0666, prEntry_tp, &tp_gesture_proc_fops);
+		proc_create("coordinate", 0444, prEntry_tp, &coordinate_proc_fops);
+	}
 
 	FTS_FUNC_EXIT();
 	return 0;

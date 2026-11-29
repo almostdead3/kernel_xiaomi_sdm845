@@ -69,6 +69,12 @@ static int nvt_drm_notifier_callback(struct notifier_block *self, unsigned long 
 
 #define PROC_SYMLINK_PATH "touchpanel"
 
+#define BIT7 (0x1 << 7)
+#define DouTap 1 // double tap
+
+static int DouTap_gesture = 0; //"double tap"
+static uint32_t gesture;
+
 #if TOUCH_KEY_NUM > 0
 const uint16_t touch_key_array[TOUCH_KEY_NUM] = {
 	KEY_BACK,
@@ -705,7 +711,8 @@ void nvt_ts_wakeup_gesture_report(uint8_t gesture_id, uint8_t *data)
 			break;
 		case GESTURE_DOUBLE_CLICK:
 			NVT_LOG("Gesture : Double Click.\n");
-			keycode = gesture_key_array[3];
+			gesture = DouTap;
+			keycode = DouTap_gesture ? KEY_F4 : gesture_key_array[3];
 			break;
 		case GESTURE_WORD_Z:
 			NVT_LOG("Gesture : Word-Z.\n");
@@ -1543,6 +1550,50 @@ static struct attribute *nvt_attr_group[] = {
 };   
 
 
+static ssize_t tp_gesture_read_func(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
+{
+	char page[8];
+	int ret = sprintf(page, "%d\n", DouTap_gesture);
+
+	return simple_read_from_buffer(user_buf, count, ppos, page, ret);
+}
+
+static ssize_t tp_gesture_write_func(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
+{
+	char buf[10];
+
+	if (count > 3 || !bTouchIsAwake)
+		return count;
+	if (copy_from_user(buf, buffer, count))
+		return count;
+
+	DouTap_gesture = (buf[0] & BIT7)?1:0; //double tap
+	ts->gesture_enabled = DouTap_gesture;
+
+	return count;
+}
+
+static ssize_t coordinate_proc_read_func(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
+{
+	char page[48];
+	int ret = sprintf(page, "%d,0:0,0:0,0:0,0:0,0:0,0:0,0\n", gesture);
+
+	return simple_read_from_buffer(user_buf, count, ppos, page, ret);
+}
+
+static const struct file_operations tp_gesture_proc_fops = {
+	.write = tp_gesture_write_func,
+	.read =  tp_gesture_read_func,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+};
+
+static const struct file_operations coordinate_proc_fops = {
+	.read =  coordinate_proc_read_func,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+};
+
 static ssize_t novatek_input_symlink(struct nvt_ts_data *ts) {
 	char *driver_path;
 	int ret = 0;
@@ -1561,10 +1612,16 @@ static ssize_t novatek_input_symlink(struct nvt_ts_data *ts) {
 
 	pr_err("%s: driver_path=%s\n", __func__, driver_path);
 
-	ts->input_proc = proc_symlink(PROC_SYMLINK_PATH, NULL, driver_path);
+	ts->input_proc = proc_mkdir(PROC_SYMLINK_PATH, NULL);
 
 	if (!ts->input_proc) {
 		ret = -ENOMEM;
+	} else {
+		/* keep /proc/touchpanel/wake_gesture available */
+		strlcat(driver_path, "/wake_gesture", PATH_MAX);
+		proc_symlink("wake_gesture", ts->input_proc, driver_path);
+		proc_create("gesture_enable", 0666, ts->input_proc, &tp_gesture_proc_fops);
+		proc_create("coordinate", 0444, ts->input_proc, &coordinate_proc_fops);
 	}
 	kfree(driver_path);
 	return ret;
@@ -1691,6 +1748,7 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 #endif
 
 #if WAKEUP_GESTURE
+	input_set_capability(ts->input_dev, EV_KEY, KEY_F4);
 	for (retry = 0; retry < ARRAY_SIZE(gesture_key_array); retry++) {
 		input_set_capability(ts->input_dev, EV_KEY, gesture_key_array[retry]);
 	}
