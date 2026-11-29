@@ -334,7 +334,7 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
 		break;
 	case GESTURE_DOUBLECLICK:
 		gesture_upload = DouTap;
-		gesture = DouTap_gesture ? KEY_F4 : KEY_GESTURE_U;
+		gesture = KEY_GESTURE_U;
 		break;
 	case GESTURE_O:
 		gesture = KEY_GESTURE_O;
@@ -634,7 +634,6 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
 	fts_gesture_data.mode = DISABLE;
 	fts_gesture_data.active = DISABLE;
 
-	input_set_capability(input_dev, EV_KEY, KEY_F4);
 	prEntry_tp = proc_mkdir("touchpanel", NULL);
 	if (prEntry_tp) {
 		proc_create("gesture_enable", 0666, prEntry_tp, &tp_gesture_proc_fops);
