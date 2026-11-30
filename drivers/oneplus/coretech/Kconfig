@@ -21,6 +21,28 @@ config HOUSTON
 	bool "houston rocket play your temperature guard"
 	help
 	 Realtime temperature monitor
+config CONTROL_CENTER
+	default n
+	bool "control center"
+	depends on HOUSTON
+	help
+	 A framework to adjust system resource such as perfd, but easy to extend
+	 the scope of use. Support priority control between different request and
+	 QoS for keep adjusting for a specific period. Besides resource controlling,
+	 it also provide a decision model for helping governor to make decision.
+
+config IM
+	bool "identify task itself"
+	default n
+	help
+	  In many cases we need to identify task, all we do is simply string compare,
+	  but in some performance sensitive context like scheduler, it's not a good choice to
+	  do that. So this IM thing can let we check task only through one comparsion.
+
+config UXCHAIN
+	default n
+	bool "A sched policy for ux relative threads "
+
 config AIGOV
 	default n
 	bool "A governor which using ai predicted info as input"
@@ -47,3 +69,8 @@ config CPUFREQ_BOUNCING
 config OPLUS_FEATURE_SUGOV_TL
 	default n
 	bool "A power optimization feature target loads"
+config PCCORE
+	default n
+	bool "pccore feature"
+	depends on HOUSTON && CONTROL_CENTER
+

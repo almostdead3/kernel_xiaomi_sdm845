@@ -14,6 +14,8 @@
 #ifndef __WALT_H
 #define __WALT_H
 
+#define DEFAULT_CGROUP_COLOC_ID 1
+
 #ifdef CONFIG_SCHED_WALT
 
 #include <linux/sched/sysctl.h>

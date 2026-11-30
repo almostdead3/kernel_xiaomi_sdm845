@@ -102,6 +102,9 @@ int sysctl_tcp_moderate_rcvbuf __read_mostly = 1;
 int sysctl_tcp_early_retrans __read_mostly = 3;
 int sysctl_tcp_invalid_ratelimit __read_mostly = HZ/2;
 
+void (*statistic_dev_rtt)(struct sock *sk, long rtt) = NULL;
+EXPORT_SYMBOL(statistic_dev_rtt);
+
 #define FLAG_DATA		0x01 /* Incoming frame contained data.		*/
 #define FLAG_WIN_UPDATE		0x02 /* Incoming ACK was a window update.	*/
 #define FLAG_DATA_ACKED		0x04 /* This ACK acknowledged new data.		*/
@@ -775,6 +778,11 @@ static void tcp_rtt_estimator(struct sock *sk, long mrtt_us)
 			tp->rtt_seq = tp->snd_nxt;
 			tp->mdev_max_us = tcp_rto_min_us(sk);
 		}
+		/* WIFI MODIFICATION */
+		if (sk->sk_state == TCP_ESTABLISHED && statistic_dev_rtt) {
+			statistic_dev_rtt(sk, mrtt_us);
+		}
+		/* WIFI MODIFICATION */
 	} else {
 		/* no previous measure. */
 		srtt = m << 3;		/* take the measured time to be rtt */

@@ -409,4 +409,12 @@ do {						\
 	*(_fsgid) = __cred->fsgid;		\
 } while(0)
 
+#ifdef CONFIG_ONEPLUS_FG_OPT
+extern bool is_fg(int uid);
+/* a macro: on 4.9 task_struct is not complete yet where cred.h is read */
+#define current_is_fg()		(is_fg(current_uid().val) ? 1 : 0)
+#else
+#define current_is_fg()		(0)
+#endif /*CONFIG_ONEPLUS_FG_OPT*/
+
 #endif /* _LINUX_CRED_H */
