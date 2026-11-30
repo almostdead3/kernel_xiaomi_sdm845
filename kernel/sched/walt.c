@@ -30,6 +30,10 @@
 
 #include <trace/events/sched.h>
 
+#ifdef CONFIG_IM
+#include <linux/oem/im.h>
+#endif
+
 const char *task_event_names[] = {"PUT_PREV_TASK", "PICK_NEXT_TASK",
 				  "TASK_WAKE", "TASK_MIGRATE", "TASK_UPDATE",
 				"IRQ_UPDATE"};
@@ -2752,7 +2756,6 @@ unsigned int update_freq_aggregate_threshold(unsigned int threshold)
 #define ADD_TASK	0
 #define REM_TASK	1
 
-#define DEFAULT_CGROUP_COLOC_ID 1
 
 static inline struct related_thread_group*
 lookup_related_thread_group(unsigned int group_id)
@@ -2858,6 +2861,14 @@ void add_new_task_to_grp(struct task_struct *new)
 {
 	unsigned long flags;
 	struct related_thread_group *grp;
+
+#ifdef CONFIG_IM
+	if (im_sf(new)) {
+		// add child of sf into rdg
+		if (!im_render_grouping_enable())
+			im_list_add_task(new);
+	}
+#endif
 
 	/*
 	 * If the task does not belong to colocated schedtune
@@ -2980,6 +2991,74 @@ int sync_cgroup_colocation(struct task_struct *p, bool insert)
 	unsigned int grp_id = insert ? DEFAULT_CGROUP_COLOC_ID : 0;
 
 	return __sched_set_group_id(p, grp_id);
+}
+#endif
+
+#ifdef CONFIG_IM
+/* 4.9 WALT keeps demand in ns, report it scaled to 1024 like demand_scaled */
+static inline u64 group_task_demand(struct task_struct *p)
+{
+	return div64_u64((u64)p->ravg.demand << SCHED_CAPACITY_SHIFT,
+			 sched_ravg_window);
+}
+
+int group_show(struct seq_file *m, void *v)
+{
+	struct related_thread_group *grp;
+	unsigned long flags;
+	struct task_struct *p;
+	u64 total_demand = 0;
+	u64 render_demand = 0;
+
+	if (!im_render_grouping_enable())
+		return 0;
+
+	grp = lookup_related_thread_group(DEFAULT_CGROUP_COLOC_ID);
+
+	raw_spin_lock_irqsave(&grp->lock, flags);
+	if (list_empty(&grp->tasks)) {
+		raw_spin_unlock_irqrestore(&grp->lock, flags);
+		return 0;
+	}
+
+	list_for_each_entry(p, &grp->tasks, grp_list) {
+
+		total_demand += group_task_demand(p);
+
+		if (!im_rendering(p))
+			continue;
+
+		seq_printf(m, "%u, %llu, %d\n", p->pid, group_task_demand(p),
+			   task_cpu(p));
+		render_demand += group_task_demand(p);
+	}
+
+	seq_printf(m, "total: %llu / render: %llu\n",
+		   total_demand, render_demand);
+
+	raw_spin_unlock_irqrestore(&grp->lock, flags);
+	return 0;
+}
+
+void group_remove(void)
+{
+#ifdef CONFIG_CGROUP_SCHEDTUNE
+	struct related_thread_group *grp;
+	struct task_struct *p, *next;
+
+	if (!im_render_grouping_enable())
+		return;
+
+	grp = lookup_related_thread_group(DEFAULT_CGROUP_COLOC_ID);
+
+	if (list_empty(&grp->tasks))
+		return;
+
+	list_for_each_entry_safe(p, next, &grp->tasks, grp_list) {
+		if (im_sf(p))
+			sync_cgroup_colocation(p, false);
+	}
+#endif
 }
 #endif
 

@@ -6,10 +6,19 @@
 #include "sched.h"
 #include "walt.h"
 
+#ifdef CONFIG_OPCHAIN
+#include <oneplus/uxcore/opchain_helper.h>
+#endif
 #include <linux/interrupt.h>
 #include <linux/slab.h>
 #include <linux/irq_work.h>
 #include <trace/events/sched.h>
+#ifdef CONFIG_CONTROL_CENTER
+#include <linux/oem/control_center.h>
+#endif
+#ifdef CONFIG_IM
+#include <linux/oem/im.h>
+#endif
 
 #include "walt.h"
 
@@ -1765,6 +1774,9 @@ static int find_lowest_rq(struct task_struct *task)
 	int start_cpu = walt_start_cpu(prev_cpu);
 	bool do_rotate = false;
 	bool avoid_prev_cpu = false;
+#ifdef CONFIG_OPCHAIN
+	bool best_cpu_is_claimed = false;
+#endif
 
 	/* Make sure the mask is initialized first */
 	if (unlikely(!lowest_mask))
@@ -1782,6 +1794,11 @@ static int find_lowest_rq(struct task_struct *task)
 
 		placement_boost = sched_boost() == FULL_THROTTLE_BOOST ?
 				  sched_boost_policy() : SCHED_BOOST_NONE;
+#if defined(CONFIG_CONTROL_CENTER) && defined(CONFIG_IM)
+		if (im_hwc(task) || // HWC select big core first
+		    (im_sf(task) && ccdm_get_hint(CCDM_TB_PLACE_BOOST)))
+			placement_boost = SCHED_BOOST_ON_BIG;
+#endif
 		best_capacity = placement_boost ? 0 : ULONG_MAX;
 
 		rcu_read_lock();
@@ -1850,11 +1867,33 @@ retry:
 			if (__cpu_overutilized(cpu, tutil))
 				continue;
 
+#ifdef CONFIG_UXCHAIN
+			{
+				struct task_struct *tsk = cpu_rq(cpu)->curr;
+
+				if (tsk->static_ux && tsk == tsk->group_leader &&
+				    sysctl_launcher_boost_enabled &&
+				    sysctl_uxchain_enabled)
+					continue;
+			}
+#endif
+
 			if (cpu_isolated(cpu))
 				continue;
 
 			if (sched_cpu_high_irqload(cpu))
 				continue;
+
+#ifdef CONFIG_OPCHAIN
+			if (best_cpu_is_claimed) {
+				best_cpu_idle_idx = cpu_idle_idx;
+				best_cpu_util_cum = cpu_util_cum(cpu, 0);
+				best_cpu_util = util;
+				best_cpu = cpu;
+				best_cpu_is_claimed = false;
+				continue;
+			}
+#endif
 
 			/* Find the least loaded CPU */
 			if (util > best_cpu_util)
@@ -1887,6 +1926,14 @@ retry:
 					continue;
 			}
 
+#ifdef CONFIG_OPCHAIN
+			if (opc_get_claim_on_cpu(cpu)) {
+				if (best_cpu != -1)
+					continue;
+				else
+					best_cpu_is_claimed = true;
+			}
+#endif
 			best_cpu_idle_idx = cpu_idle_idx;
 			best_cpu_util_cum = util_cum;
 			best_cpu_util = util;

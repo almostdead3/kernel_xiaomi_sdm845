@@ -540,4 +540,8 @@ static inline struct clk *of_clk_get_by_name(struct device_node *np,
 }
 #endif
 
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+extern void clk_get_ddr_freq(u64 *val);
+#endif
+
 #endif

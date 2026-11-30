@@ -57,6 +57,7 @@ struct cluster_data {
 	struct task_struct *core_ctl_thread;
 	unsigned int first_cpu;
 	unsigned int boost;
+	unsigned int op_boost;
 	struct kobject kobj;
 };
 
@@ -337,6 +338,8 @@ static ssize_t show_global_state(const struct cluster_data *state, char *buf)
 						cluster->nr_isolated_cpus);
 		count += snprintf(buf + count, PAGE_SIZE - count,
 				"\tBoost: %u\n", (unsigned int) cluster->boost);
+		count += snprintf(buf + count, PAGE_SIZE - count,
+				"\tOPBoost: %u\n", (unsigned int) cluster->op_boost);
 	}
 	spin_unlock_irq(&state_lock);
 
@@ -559,7 +562,7 @@ static bool eval_need(struct cluster_data *cluster)
 
 	spin_lock_irqsave(&state_lock, flags);
 
-	if (cluster->boost || !cluster->enable) {
+	if (cluster->boost || cluster->op_boost || !cluster->enable) {
 		need_cpus = cluster->max_cpus;
 	} else {
 		cluster->active_cpus = get_active_cpu_count(cluster);
@@ -674,6 +677,49 @@ int core_ctl_set_boost(bool boost)
 	return ret;
 }
 EXPORT_SYMBOL(core_ctl_set_boost);
+
+#ifdef CONFIG_CONTROL_CENTER
+int core_ctl_op_boost(bool boost, int level)
+{
+	unsigned int index = 0;
+	struct cluster_data *cluster;
+	unsigned long flags;
+	int ret = 0;
+	bool boost_state_changed = false;
+	int total_boost = -1;
+
+	if (unlikely(!initialized))
+		return 0;
+
+	spin_lock_irqsave(&state_lock, flags);
+	for_each_cluster(cluster, index) {
+		if (boost) {
+			boost_state_changed = !cluster->op_boost;
+			if (ccdm_get_hint(CCDM_TB_CCTL_BOOST) && cluster->op_boost == 0)
+				++cluster->op_boost;
+			if (++total_boost == level)
+				break;
+		} else {
+			if (!cluster->op_boost) {
+				ret = -EINVAL;
+				break;
+			}
+			--cluster->op_boost;
+			boost_state_changed = !cluster->op_boost;
+		}
+	}
+	spin_unlock_irqrestore(&state_lock, flags);
+
+	if (boost_state_changed) {
+		index = 0;
+		for_each_cluster(cluster, index)
+			apply_need(cluster);
+	}
+
+	return ret;
+}
+EXPORT_SYMBOL(core_ctl_op_boost);
+#endif
 
 void core_ctl_check(u64 window_start)
 {

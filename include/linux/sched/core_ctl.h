@@ -14,6 +14,12 @@
 #ifndef __CORE_CTL_H
 #define __CORE_CTL_H
 
+#if defined(CONFIG_CONTROL_CENTER) && defined(CONFIG_SCHED_CORE_CTL)
+int core_ctl_op_boost(bool boost, int level);
+#else
+static inline int core_ctl_op_boost(bool boost, int level) { return 0; }
+#endif
+
 #ifdef CONFIG_SCHED_CORE_CTL
 void core_ctl_check(u64 wallclock);
 int core_ctl_set_boost(bool boost);

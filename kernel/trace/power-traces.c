@@ -16,5 +16,8 @@
 EXPORT_TRACEPOINT_SYMBOL_GPL(suspend_resume);
 EXPORT_TRACEPOINT_SYMBOL_GPL(cpu_idle);
 EXPORT_TRACEPOINT_SYMBOL_GPL(cpu_frequency);
+#ifdef CONFIG_PCCORE
+EXPORT_TRACEPOINT_SYMBOL_GPL(cpu_frequency_select);
+#endif
 EXPORT_TRACEPOINT_SYMBOL_GPL(powernv_throttle);
 

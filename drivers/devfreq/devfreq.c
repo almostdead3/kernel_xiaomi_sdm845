@@ -28,6 +28,13 @@
 #include <linux/of.h>
 #include "governor.h"
 
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+#include <linux/clk.h>
+#endif
+
 static struct class *devfreq_class;
 
 /*
@@ -42,6 +49,27 @@ static LIST_HEAD(devfreq_governor_list);
 /* The list of all device-devfreq */
 static LIST_HEAD(devfreq_list);
 static DEFINE_MUTEX(devfreq_list_lock);
+
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+/*
+ * SM8250 reads the DDR clock from the MCCC period register. SDM845 has no
+ * such node in debugcc, so report the DDR level voted by llccbw instead.
+ */
+static struct devfreq *ddr_devfreq;
+
+void clk_get_ddr_freq(u64 *val)
+{
+	struct devfreq *devfreq = READ_ONCE(ddr_devfreq);
+	u64 mhz = 0;
+
+	/* llccbw works in MB/s with a 4 byte wide bus */
+	if (devfreq)
+		mhz = DIV_ROUND_CLOSEST_ULL((u64)devfreq->previous_freq *
+					    262144, 1000000);
+
+	*val = mhz * 1000000;
+}
+#endif
 
 /**
  * find_device_devfreq() - find devfreq struct using device pointer
@@ -287,6 +315,20 @@ int update_devfreq(struct devfreq *devfreq)
 		flags |= DEVFREQ_FLAG_LEAST_UPPER_BOUND; /* Use LUB */
 	}
 
+#ifdef CONFIG_CONTROL_CENTER
+	if (cc_ddr_boost_enabled()) {
+		if (devfreq->dev.cc_marked) {
+			unsigned long val;
+
+			devfreq->dev.parent->cc_marked = devfreq->dev.cc_marked;
+
+			val = cc_get_expect_ddrfreq();
+			if (val)
+				freq = val;
+		}
+	}
+#endif
+
 	if (devfreq->profile->get_cur_freq)
 		devfreq->profile->get_cur_freq(devfreq->dev.parent, &cur_freq);
 	else
@@ -530,6 +572,11 @@ static void devfreq_dev_release(struct device *dev)
 {
 	struct devfreq *devfreq = to_devfreq(dev);
 
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+	if (READ_ONCE(ddr_devfreq) == devfreq)
+		WRITE_ONCE(ddr_devfreq, NULL);
+#endif
+
 	_remove_devfreq(devfreq);
 }
 
@@ -595,6 +642,11 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	devfreq_set_freq_limits(devfreq);
 
 	dev_set_name(&devfreq->dev, "%s", dev_name(dev));
+#ifdef CONFIG_CONTROL_CENTER
+	if (dev_name(dev))
+		devfreq->dev.cc_marked = cc_is_ddrfreq_related(dev_name(dev));
+#endif
+
 	err = device_register(&devfreq->dev);
 	if (err) {
 		mutex_unlock(&devfreq->lock);
@@ -616,6 +668,10 @@ struct devfreq *devfreq_add_device(struct device *dev,
 
 	mutex_lock(&devfreq_list_lock);
 	list_add(&devfreq->node, &devfreq_list);
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+	if (!strcmp(dev_name(dev), "soc:qcom,llccbw"))
+		WRITE_ONCE(ddr_devfreq, devfreq);
+#endif
 
 	governor = find_devfreq_governor(devfreq->governor_name);
 	if (IS_ERR(governor)) {

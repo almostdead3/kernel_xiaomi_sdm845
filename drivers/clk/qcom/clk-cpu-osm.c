@@ -33,6 +33,16 @@
 #include <linux/slab.h>
 #include <linux/delay.h>
 #include <linux/regulator/consumer.h>
+#ifdef CONFIG_PCCORE
+#include <oneplus/pccore/pccore_helper.h>
+#include <trace/events/power.h>
+#endif
+#ifdef CONFIG_HOUSTON
+#include <oneplus/houston/houston_helper.h>
+#endif
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
 #include <dt-bindings/clock/qcom,cpucc-sdm845.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
@@ -697,6 +707,60 @@ static int
 osm_cpufreq_target_index(struct cpufreq_policy *policy, unsigned int index)
 {
 	struct clk_osm *c = policy->driver_data;
+#ifdef CONFIG_PCCORE
+	int dp_level = get_op_level();
+	bool op_enable = get_op_select_freq_enable();
+	int dp_level_mode = get_op_fd_mode();
+	int idx_cache;
+	unsigned int target_freq = policy->freq_table[index].frequency;
+	int req_index = index;
+	int sel = index;
+#endif
+#ifdef CONFIG_PCCORE
+	idx_cache = sel;
+	if (op_enable) {
+		if (!ht_pcc_alwayson() && ccdm_any_hint())
+			goto done;
+		if (dp_level_mode == 2) {
+			if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
+				sel = find_prefer_pd(policy->cpu, sel, true, dp_level);
+			else
+				sel = find_prefer_pd(policy->cpu, sel, false, dp_level);
+
+		} else if (dp_level_mode == 1) {
+
+			if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING) {
+
+				if (sel - dp_level >= 0)
+					sel -= dp_level;
+				else
+					sel = 0;
+			} else {
+				/* last index of this table */
+				int max = 0;
+
+				while (policy->freq_table[max + 1].frequency !=
+						CPUFREQ_TABLE_END)
+					max++;
+
+				if (sel + dp_level > max)
+					sel = max;
+				else
+					sel += dp_level;
+			}
+		}
+
+		if (policy->freq_table[sel].frequency < policy->min)
+			sel = policy->min_idx;
+	}
+done:
+	/* never program an entry the OSM table marks invalid */
+	if (policy->freq_table[sel].frequency == CPUFREQ_ENTRY_INVALID)
+		sel = req_index;
+	trace_find_freq(idx_cache, target_freq, sel, policy->freq_table[sel].frequency,
+		policy->cpu, op_enable, dp_level_mode, dp_level);
+	index = sel;
+#endif
 
 	osm_set_index(c, index);
 	return 0;
@@ -791,6 +855,16 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 		prev_cc = core_count;
 	}
 	table[i].frequency = CPUFREQ_TABLE_END;
+
+#ifdef CONFIG_PCCORE
+	{
+		unsigned int k;
+
+		for (k = 0; k < i && k < parent->num_entries; k++)
+			pccore_set_pd(policy->cpu, k,
+				      parent->osm_table[k].virtual_corner);
+	}
+#endif
 
 	ret = cpufreq_table_validate_and_show(policy, table);
 	if (ret) {
