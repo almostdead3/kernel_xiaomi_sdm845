@@ -35,6 +35,9 @@
 #include <linux/sched.h>
 #endif
 #include <trace/events/power.h>
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
 #include <linux/oem/cpufreq_bouncing.h>
 
 static LIST_HEAD(cpufreq_policy_list);
@@ -624,6 +627,10 @@ unsigned int cpufreq_driver_resolve_freq(struct cpufreq_policy *policy,
 					 unsigned int target_freq)
 {
 	target_freq = cb_cap(policy, target_freq);
+#ifdef CONFIG_CONTROL_CENTER
+	if (likely(policy->cc_enable))
+		target_freq = clamp_val(target_freq, policy->cc_min, policy->cc_max);
+#endif
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 	policy->cached_target_freq = target_freq;
 
@@ -1201,6 +1208,9 @@ static struct cpufreq_policy *cpufreq_policy_alloc(unsigned int cpu)
 	INIT_LIST_HEAD(&policy->policy_list);
 	init_rwsem(&policy->rwsem);
 	spin_lock_init(&policy->transition_lock);
+#ifdef CONFIG_CONTROL_CENTER
+	spin_lock_init(&policy->cc_lock);
+#endif
 	init_waitqueue_head(&policy->transition_wait);
 	init_completion(&policy->kobj_unregister);
 	INIT_WORK(&policy->update, handle_update);
@@ -1332,6 +1342,12 @@ static int cpufreq_online(unsigned int cpu)
 	} else {
 		policy->min = policy->user_policy.min;
 		policy->max = policy->user_policy.max;
+#ifdef CONFIG_CONTROL_CENTER
+		spin_lock(&policy->cc_lock);
+		policy->cc_min = policy->min;
+		policy->cc_max = policy->max;
+		spin_unlock(&policy->cc_lock);
+#endif
 	}
 
 	if (cpufreq_driver->get && !cpufreq_driver->setpolicy) {
@@ -1975,6 +1991,10 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
 	int ret;
 	
 	target_freq = cb_cap(policy, target_freq);
+#ifdef CONFIG_CONTROL_CENTER
+	if (likely(policy->cc_enable))
+		target_freq = clamp_val(target_freq, policy->cc_min, policy->cc_max);
+#endif
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
         ret = cpufreq_driver->fast_switch(policy, target_freq);
@@ -2078,6 +2098,10 @@ int __cpufreq_driver_target(struct cpufreq_policy *policy,
 	if (cpufreq_disabled())
 		return -ENODEV;
 
+#ifdef CONFIG_CONTROL_CENTER
+	if (likely(policy->cc_enable))
+		target_freq = clamp_val(target_freq, policy->cc_min, policy->cc_max);
+#endif
 	/* Make sure that target_freq is within supported range */
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
@@ -2359,6 +2383,13 @@ static int cpufreq_set_policy(struct cpufreq_policy *policy,
 
 	policy->min = new_policy->min;
 	policy->max = new_policy->max;
+
+#ifdef CONFIG_CONTROL_CENTER
+	spin_lock(&policy->cc_lock);
+	policy->cc_min = policy->min;
+	policy->cc_max = policy->max;
+	spin_unlock(&policy->cc_lock);
+#endif
 	trace_cpu_frequency_limits(policy->max, policy->min, policy->cpu);
 
 	policy->cached_target_freq = UINT_MAX;

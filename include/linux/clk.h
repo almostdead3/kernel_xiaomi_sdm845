@@ -540,4 +540,9 @@ static inline struct clk *of_clk_get_by_name(struct device_node *np,
 }
 #endif
 
+#ifdef CONFIG_HOUSTON
+/* DDR clock query is not ported on SDM845, report 0 */
+static inline void clk_get_ddr_freq(u64 *val) { *val = 0; }
+#endif
+
 #endif

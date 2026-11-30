@@ -21,6 +21,13 @@ config HOUSTON
 	bool "houston rocket play your temperature guard"
 	help
 	 Realtime temperature monitor
+config CONTROL_CENTER
+	default n
+	depends on HOUSTON
+	bool "A control center for cpu and boost requests"
+	help
+	 Control center, handles frequency and turbo boost requests
+
 config AIGOV
 	default n
 	bool "A governor which using ai predicted info as input"

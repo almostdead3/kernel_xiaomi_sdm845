@@ -80,6 +80,12 @@
 #include <linux/sysctl.h>
 #include <linux/kcov.h>
 #include <linux/cpufreq_times.h>
+#ifdef CONFIG_HOUSTON
+#include <oneplus/houston/houston_helper.h>
+#endif
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
 
 #include <asm/pgtable.h>
 #include <asm/pgalloc.h>
@@ -2007,6 +2013,14 @@ static __latent_entropy struct task_struct *copy_process(
 
 	trace_task_newtask(p, clone_flags);
 	uprobe_copy_process(p, clone_flags);
+
+#ifdef CONFIG_HOUSTON
+	ht_perf_event_init(p);
+	ht_rtg_init(p);
+#endif
+#ifdef CONFIG_CONTROL_CENTER
+	cc_tsk_init((void *) p);
+#endif
 
 	return p;
 
