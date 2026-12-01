@@ -55,9 +55,8 @@ static unsigned int *get_cluster_arr(int cpu)
 	case 4:
 	case 5:
 	case 6:
-		return cpufreq_pd_1;
 	case 7:
-		return cpufreq_pd_2;
+		return cpufreq_pd_1;
 	}
 	return NULL;
 }
@@ -66,21 +65,40 @@ static int get_cluster(int cpu)
 {
 	int err = -1;
 
+	int cluster;
+
 	switch (cpu) {
 	case 0:
 	case 1:
 	case 2:
 	case 3:
-		return 0;
+		cluster = 0;
+		break;
 	case 4:
 	case 5:
 	case 6:
-		return 1;
 	case 7:
-		return 2;
+		cluster = 1;
+		break;
 	default:
 		return err;
 	}
+
+	/* table not filled in yet */
+	return cluster_pd[cluster] ? cluster : err;
+}
+
+void pccore_set_pd(int cpu, unsigned int idx, unsigned int pd)
+{
+	unsigned int *arr = get_cluster_arr(cpu);
+	int cluster = cpu < 4 ? 0 : 1;
+
+	if (!arr || idx >= PCC_MAX_OPP)
+		return;
+
+	arr[idx] = pd;
+	if (idx + 1 > cluster_pd[cluster])
+		cluster_pd[cluster] = idx + 1;
 }
 
 int cross_pd(int cpu, int prefer_idx, int target_idx, bool ascending)

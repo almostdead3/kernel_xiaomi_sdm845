@@ -28,6 +28,9 @@
 #include <linux/of.h>
 #include "governor.h"
 
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
 static struct class *devfreq_class;
 
 /*
@@ -42,6 +45,31 @@ static LIST_HEAD(devfreq_governor_list);
 /* The list of all device-devfreq */
 static LIST_HEAD(devfreq_list);
 static DEFINE_MUTEX(devfreq_list_lock);
+
+#if defined(CONFIG_HOUSTON) || defined(CONFIG_CONTROL_CENTER)
+/* LLCC to DDR bandwidth voter, the DDR frequency source on SDM845 */
+#define DDR_DEVFREQ_NAME "soc:qcom,llccbw"
+static struct devfreq *ddr_devfreq;
+
+/*
+ * OnePlus measures the "mccc" clock in clk-debug.c. debugcc-sdm845 has no such
+ * clock, so report the DDR frequency (Hz) of the current llccbw level instead
+ * (MB/s with a 4 byte wide bus: MHz = MB/s * 262144 / 1000000).
+ */
+void clk_get_ddr_freq(u64 *val)
+{
+	struct devfreq *df = READ_ONCE(ddr_devfreq);
+
+	if (!df) {
+		*val = 0;
+		return;
+	}
+
+	*val = DIV_ROUND_CLOSEST_ULL((u64)READ_ONCE(df->previous_freq) * 262144,
+				     1000000) * 1000000;
+}
+EXPORT_SYMBOL(clk_get_ddr_freq);
+#endif
 
 /**
  * find_device_devfreq() - find devfreq struct using device pointer
@@ -287,6 +315,19 @@ int update_devfreq(struct devfreq *devfreq)
 		flags |= DEVFREQ_FLAG_LEAST_UPPER_BOUND; /* Use LUB */
 	}
 
+#ifdef CONFIG_CONTROL_CENTER
+	if (cc_ddr_boost_enabled()) {
+		if (devfreq->dev.cc_marked) {
+			unsigned long val;
+
+			devfreq->dev.parent->cc_marked = devfreq->dev.cc_marked;
+
+			val = cc_get_expect_ddrfreq();
+			if (val)
+				freq = val;
+		}
+	}
+#endif
 	if (devfreq->profile->get_cur_freq)
 		devfreq->profile->get_cur_freq(devfreq->dev.parent, &cur_freq);
 	else
@@ -595,6 +636,10 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	devfreq_set_freq_limits(devfreq);
 
 	dev_set_name(&devfreq->dev, "%s", dev_name(dev));
+#ifdef CONFIG_CONTROL_CENTER
+	if (dev_name(dev))
+		devfreq->dev.cc_marked = cc_is_ddrfreq_related(dev_name(dev));
+#endif
 	err = device_register(&devfreq->dev);
 	if (err) {
 		mutex_unlock(&devfreq->lock);
@@ -616,6 +661,11 @@ struct devfreq *devfreq_add_device(struct device *dev,
 
 	mutex_lock(&devfreq_list_lock);
 	list_add(&devfreq->node, &devfreq_list);
+
+#if defined(CONFIG_HOUSTON) || defined(CONFIG_CONTROL_CENTER)
+	if (dev_name(dev) && !strcmp(dev_name(dev), DDR_DEVFREQ_NAME))
+		WRITE_ONCE(ddr_devfreq, devfreq);
+#endif
 
 	governor = find_devfreq_governor(devfreq->governor_name);
 	if (IS_ERR(governor)) {
@@ -660,6 +710,11 @@ int devfreq_remove_device(struct devfreq *devfreq)
 {
 	if (!devfreq)
 		return -EINVAL;
+
+#if defined(CONFIG_HOUSTON) || defined(CONFIG_CONTROL_CENTER)
+	if (READ_ONCE(ddr_devfreq) == devfreq)
+		WRITE_ONCE(ddr_devfreq, NULL);
+#endif
 
 	device_unregister(&devfreq->dev);
 

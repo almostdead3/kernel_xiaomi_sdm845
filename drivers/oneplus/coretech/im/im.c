@@ -337,7 +337,7 @@ void im_set_op_group(struct task_struct *task, int flag, bool insert)
 			if (task->grp && task->grp->id == DEFAULT_CGROUP_COLOC_ID)
 				return;
 
-			sched_set_group_id(task, DEFAULT_CGROUP_COLOC_ID);
+			sync_cgroup_colocation(task, true);
 		}
 	} else {
 		struct related_thread_group *grp = task->grp;

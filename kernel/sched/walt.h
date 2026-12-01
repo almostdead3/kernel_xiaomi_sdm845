@@ -26,6 +26,9 @@
 
 #define EXITING_TASK_MARKER	0xdeaddead
 
+#define DEFAULT_CGROUP_COLOC_ID 1
+extern int sync_cgroup_colocation(struct task_struct *p, bool insert);
+
 #define FREQ_REPORT_MAX_CPU_LOAD_TOP_TASK	0
 #define FREQ_REPORT_CPU_LOAD			1
 #define FREQ_REPORT_TOP_TASK			2

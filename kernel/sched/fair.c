@@ -35,6 +35,25 @@
 #include "sched.h"
 #include "tune.h"
 #include "walt.h"
+#ifdef CONFIG_OPCHAIN
+//2020-05-19, add for uxrealm CONFIG_OPCHAIN
+#include <oneplus/uxcore/opchain_helper.h>
+#endif
+#ifdef CONFIG_HOUSTON
+#include <oneplus/houston/houston_helper.h>
+#endif
+#ifdef CONFIG_ONEPLUS_FG_OPT
+extern unsigned int ht_fuse_boost;
+#endif
+#ifdef CONFIG_IM
+#include <linux/oem/im.h>
+#endif
+#ifdef CONFIG_CONTROL_CENTER
+#include <linux/oem/control_center.h>
+#endif
+#ifdef CONFIG_TPD
+#include <linux/oem/tpd.h>
+#endif
 #include <trace/events/sched.h>
 
 #ifdef CONFIG_SCHED_WALT
@@ -580,6 +599,35 @@ static void update_min_vruntime(struct cfs_rq *cfs_rq)
 #endif
 }
 
+#ifdef CONFIG_UXCHAIN
+static u64 get_min_vruntime(struct cfs_rq *cfs_rq)
+{
+	struct sched_entity *curr = cfs_rq->curr;
+	struct rb_node *leftmost = rb_first_cached(&cfs_rq->tasks_timeline);
+
+	u64 vruntime = cfs_rq->min_vruntime;
+
+	if (curr) {
+		if (curr->on_rq)
+			vruntime = curr->vruntime;
+		else
+			curr = NULL;
+	}
+
+	if (leftmost) { /* non-empty tree */
+		struct sched_entity *se;
+
+		se = rb_entry(leftmost, struct sched_entity, run_node);
+
+		if (!curr)
+			vruntime = se->vruntime;
+		else
+			vruntime = min_vruntime(vruntime, se->vruntime);
+	}
+
+	return min_vruntime(cfs_rq->min_vruntime, vruntime);
+}
+#endif
 /*
  * Enqueue an entity into the rb-tree:
  */
@@ -3810,6 +3858,9 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
 	bool renorm = !(flags & ENQUEUE_WAKEUP) || (flags & ENQUEUE_MIGRATED);
 	bool curr = cfs_rq->curr == se;
+#ifdef CONFIG_UXCHAIN
+	bool boost_flag = 0;
+#endif
 
 	/*
 	 * If we're the current task, we must renormalise before calling
@@ -3829,6 +3880,27 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	if (renorm && !curr)
 		se->vruntime += cfs_rq->min_vruntime;
 
+#if defined(CONFIG_UXCHAIN) && defined(CONFIG_OPCHAIN)
+	if (entity_is_task(se) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(se);
+
+		if (is_opc_task(tsk, UT_FORE) && !tsk->dynamic_ux)
+			tsk->dynamic_ux = 1;
+
+		if (tsk->static_ux || tsk->dynamic_ux) {
+			u64 raw_vruntime;
+			u64 min_vruntime;
+
+			raw_vruntime = se->vruntime;
+			min_vruntime = get_min_vruntime(cfs_rq);
+			se->vruntime = min_vruntime -
+				(sysctl_sched_wakeup_granularity << 3);
+			if (raw_vruntime > se->vruntime)
+				se->vruntime_minus = raw_vruntime - se->vruntime;
+			boost_flag = 1;
+		}
+	}
+#endif
 	/*
 	 * When enqueuing a sched_entity, we must:
 	 *   - Update loads to have both entity and cfs_rq synced with now.
@@ -3842,8 +3914,13 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	update_cfs_shares(se);
 	account_entity_enqueue(cfs_rq, se);
 
+#ifdef CONFIG_UXCHAIN
+	if (flags & ENQUEUE_WAKEUP && !boost_flag)
+		place_entity(cfs_rq, se, 0);
+#else
 	if (flags & ENQUEUE_WAKEUP)
 		place_entity(cfs_rq, se, 0);
+#endif
 
 	check_schedstat_required();
 	update_stats_enqueue(cfs_rq, se, flags);
@@ -3933,6 +4010,19 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	se->on_rq = 0;
 	account_entity_dequeue(cfs_rq, se);
 
+#if defined(CONFIG_UXCHAIN) && defined(CONFIG_OPCHAIN)
+	if (entity_is_task(se) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(se);
+
+		if ((tsk->static_ux || tsk->dynamic_ux) &&
+			se->vruntime_minus > 0){
+			se->vruntime += se->vruntime_minus;
+			se->vruntime_minus = 0;
+		}
+		if (is_opc_task(tsk, UT_FORE) && tsk->dynamic_ux)
+			tsk->dynamic_ux = 0;
+	}
+#endif
 	/*
 	 * Normalize after update_curr(); which will also have moved
 	 * min_vruntime if @se is the one holding it back. But before doing
@@ -3967,6 +4057,17 @@ check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
 	struct sched_entity *se;
 	s64 delta;
 
+#ifdef CONFIG_UXCHAIN
+	if (entity_is_task(curr) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(curr);
+		u64 wallclock = sched_ktime_clock();
+
+		if ((tsk->static_ux || tsk->dynamic_ux) &&
+			(sysctl_launcher_boost_enabled ||
+			wallclock - tsk->oncpu_time < PREEMPT_DISABLE_NS))
+			return;
+	}
+#endif
 	ideal_runtime = sched_slice(cfs_rq, curr);
 	delta_exec = curr->sum_exec_runtime - curr->prev_sum_exec_runtime;
 	if (delta_exec > ideal_runtime) {
@@ -5119,6 +5220,10 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 #ifdef CONFIG_SMP
 	int task_new = flags & ENQUEUE_WAKEUP_NEW;
 #endif
+#ifdef CONFIG_OPCHAIN
+	// 2020-05-20 add for uxrealm CONFIG_OPCHAIN
+	opc_task_switch(true, cpu_of(rq), p, 0);
+#endif
 
 #ifdef CONFIG_SCHED_WALT
 	p->misfit = !task_fits_max(p, rq->cpu);
@@ -5216,6 +5321,10 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
+#ifdef CONFIG_OPCHAIN
+	//2020-05-19 add for uxrealm CONFIG_OPCHAIN
+	opc_task_switch(false, cpu_of(rq), p, rq->clock);
+#endif
 
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
@@ -7114,6 +7223,9 @@ struct find_best_target_env {
 	bool need_idle;
 	int placement_boost;
 	bool avoid_prev_cpu;
+#ifdef CONFIG_OPCHAIN
+	int op_path;
+#endif
 };
 
 #ifdef CONFIG_SCHED_WALT
@@ -7169,6 +7281,31 @@ static int start_cpu(struct task_struct *p, bool boosted,
 {
 	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
 	int start_cpu = -1;
+#ifdef CONFIG_OPCHAIN
+	// 2020-05-19, add for uxrealm CONFIG_OPCHAIN
+	bool is_uxtop = is_opc_task(p, UT_FORE);
+#endif
+#if defined(CONFIG_HOUSTON) && defined(CONFIG_OPCHAIN)
+	if (is_uxtop && current->ravg.demand >= p->ravg.demand) {
+		/* add 'current' into RTG list */
+		ht_rtg_list_add_tail(current);
+	}
+#endif
+
+#if defined(CONFIG_CONTROL_CENTER) && defined(CONFIG_IM)
+	if ((im_rendering(p)) &&
+			im_render_grouping_enable() &&
+			ccdm_get_hint(CCDM_TB_PLACE_BOOST) &&
+			task_util(p) > ccdm_get_min_util_threshold()) {
+		start_cpu = rd->max_cap_orig_cpu;
+		return start_cpu;
+	}
+#endif
+
+#ifdef CONFIG_ONEPLUS_FG_OPT
+	if (ht_fuse_boost && p->fuse_boost)
+		return rd->max_cap_orig_cpu;
+#endif
 
 	if (boosted)
 		return rd->max_cap_orig_cpu;
@@ -7189,7 +7326,16 @@ static int start_cpu(struct task_struct *p, bool boosted,
 	else
 		start_cpu = rd->max_cap_orig_cpu;
 
-	return walt_start_cpu(start_cpu);
+	start_cpu = walt_start_cpu(start_cpu);
+
+#ifdef CONFIG_TPD
+	if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+		start_cpu = tpd_suggested(p, rd->min_cap_orig_cpu,
+			rd->max_cap_orig_cpu,
+			rd->max_cap_orig_cpu, start_cpu);
+	}
+#endif
+	return start_cpu;
 }
 
 unsigned int sched_smp_overlap_capacity;
@@ -7216,6 +7362,9 @@ static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 	unsigned int active_cpus_count = 0;
 	int isolated_candidate = -1;
 	int prev_cpu = task_cpu(p);
+#ifdef CONFIG_TPD
+	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
+#endif
 
 	*backup_cpu = -1;
 
@@ -7245,6 +7394,13 @@ static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 		bool do_rotate = false, avoid_prev_cpu = false;
 
 		cpumask_copy(&search_cpus, tsk_cpus_allowed(p));
+#ifdef CONFIG_TPD
+		if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+			tpd_mask(p, rd->min_cap_orig_cpu,
+				rd->max_cap_orig_cpu,
+				rd->max_cap_orig_cpu, &search_cpus, nr_cpu_ids);
+		}
+#endif
 		cpumask_and(&search_cpus, &search_cpus, sched_group_cpus(sg));
 		i = find_first_cpu_bit(p, &search_cpus, sg, &avoid_prev_cpu,
 				       &do_rotate, &first_cpu_bit_env);
@@ -7263,6 +7419,20 @@ retry:
 			if (!cpu_online(i) || cpu_isolated(i))
 				continue;
 
+#ifdef CONFIG_UXCHAIN
+			if (current->static_ux == 1 &&
+				current->group_leader == current && sysctl_uxchain_enabled &&
+				sysctl_launcher_boost_enabled && i == smp_processor_id())
+				continue;
+
+			if (sysctl_uxchain_enabled && ux_thread(p)) {
+				struct rq *rq = cpu_rq(i);
+				struct task_struct *tsk = rq->curr;
+
+				if (ux_thread(tsk) || tsk->normal_prio <= 100)
+					continue;
+			}
+#endif
 			isolated_candidate = i;
 
 			if (avoid_prev_cpu && i == prev_cpu)
@@ -7276,7 +7446,13 @@ retry:
 			 * so prev_cpu will receive a negative bias due to the double
 			 * accounting. However, the blocked utilization may be zero.
 			 */
+#ifdef CONFIG_OPCHAIN
+			// 2020-05-19, add for uxrealm
+			wake_util = opc_cpu_util(cpu_util_wake(i, p),
+					i, p, fbt_env->op_path);
+#else
 			wake_util = cpu_util_wake(i, p);
+#endif
 			new_util = wake_util + task_util(p);
 			spare_cap = capacity_orig_of(i) - wake_util;
 
@@ -7577,6 +7753,26 @@ retry:
 			target_cpu = isolated_candidate;
 	}
 
+#ifdef CONFIG_UXCHAIN
+	if (sysctl_uxchain_enabled && ux_thread(p) && target_cpu == -1) {
+		sg = sd->groups;
+		do {
+			for_each_cpu_and(i, tsk_cpus_allowed(p),
+					sched_group_cpus(sg)) {
+				struct rq *rq = cpu_rq(i);
+				struct task_struct *tsk = rq->curr;
+
+				if (!ux_thread(tsk) && tsk->normal_prio > 100) {
+					target_cpu = i;
+					break;
+				}
+			}
+			if (target_cpu != -1)
+				break;
+		} while (sg = sg->next, sg != sd->groups);
+	}
+#endif
+
 	/*
 	 * - It is possible for target and backup
 	 *   to select same CPU - if so, drop backup
@@ -7635,9 +7831,22 @@ static inline bool
 bias_to_waker_cpu(struct task_struct *p, int cpu, struct cpumask *rtg_target)
 {
 	int rtg_target_cpu = rtg_target ? cpumask_first(rtg_target) : cpu;
+	bool base_test = cpumask_test_cpu(cpu, tsk_cpus_allowed(p)) &&
+			cpu_active(cpu);
+#ifdef CONFIG_TPD
+	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
+	cpumask_t mask = CPU_MASK_ALL;
 
-	return cpumask_test_cpu(cpu, tsk_cpus_allowed(p)) &&
-	       cpu_active(cpu) && !cpu_isolated(cpu) &&
+	if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+
+		tpd_mask(p, rd->min_cap_orig_cpu,
+				rd->max_cap_orig_cpu,
+				rd->max_cap_orig_cpu, &mask, nr_cpu_ids);
+		base_test = cpumask_test_cpu(cpu, &mask) && cpu_active(cpu);
+	}
+#endif
+
+	return base_test && !cpu_isolated(cpu) &&
 	       capacity_orig_of(cpu) >= capacity_orig_of(rtg_target_cpu) &&
 	       task_fits_max(p, cpu);
 }
@@ -7671,6 +7880,16 @@ bias_to_prev_cpu(struct task_struct *p, struct cpumask *rtg_target)
 
 	if (rtg_target && !cpumask_test_cpu(prev_cpu, rtg_target))
 		return false;
+
+#ifdef CONFIG_TPD
+	if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+		struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
+
+		if (tpd_check(p, prev_cpu, rd->min_cap_orig_cpu,
+				rd->max_cap_orig_cpu, rd->max_cap_orig_cpu))
+			return false;
+	}
+#endif
 
 	return true;
 }
@@ -7722,7 +7941,18 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 	struct find_best_target_env fbt_env;
 	u64 start_t = 0;
 	int fastpath = 0;
+#ifdef CONFIG_OPCHAIN
+	// 200-05-19, add for uxrealm CONFIG_OPCHAIN
+	bool is_uxtop = is_opc_task(p, UT_FORE);
+#endif
 
+#ifdef CONFIG_UXCHAIN
+	if (p->static_ux == 1 && p->group_leader == p && !im_launcher(p) &&
+		sysctl_uxchain_enabled && sysctl_launcher_boost_enabled) {
+		if (cpu_online(GOLD_PLUS_CPU) && !cpu_isolated(GOLD_PLUS_CPU))
+			return GOLD_PLUS_CPU;
+	}
+#endif
 	if (trace_sched_task_util_enabled())
 		start_t = sched_clock();
 
@@ -7754,7 +7984,13 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 	if (sysctl_sched_sync_hint_enable && sync) {
 		int cpu = smp_processor_id();
 
+#ifdef CONFIG_OPCHAIN
+		//2020-05-19, add for uxrealm CONFIG_OPCHAIN
+		if (bias_to_waker_cpu(p, cpu, rtg_target) &&
+				opc_check_uxtop_cpu(is_uxtop, cpu)) {
+#else
 		if (bias_to_waker_cpu(p, cpu, rtg_target)) {
+#endif
 			schedstat_inc(p->se.statistics.nr_wakeups_secb_sync);
 			schedstat_inc(this_rq()->eas_stats.secb_sync);
 			target_cpu = cpu;
@@ -7785,10 +8021,18 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 		goto out;
 	}
 
+#ifdef CONFIG_TPD
+	if (fbt_env.placement_boost || fbt_env.need_idle ||
+			fbt_env.avoid_prev_cpu || (rtg_target &&
+			(!cpumask_test_cpu(prev_cpu, rtg_target) ||
+				cpumask_test_cpu(next_cpu, rtg_target))) ||
+			is_tpd_enable()) {
+#else
 	if (fbt_env.placement_boost || fbt_env.need_idle ||
 			fbt_env.avoid_prev_cpu || (rtg_target &&
 			(!cpumask_test_cpu(prev_cpu, rtg_target) ||
 				cpumask_test_cpu(next_cpu, rtg_target)))) {
+#endif
 		target_cpu = next_cpu;
 		goto out;
 	}
@@ -8577,6 +8821,10 @@ enum group_type {
 #define LBF_IGNORE_PREFERRED_CLUSTER_TASKS 0x200
 #define LBF_MOVED_RELATED_THREAD_GROUP_TASK 0x400
 
+#ifdef CONFIG_OPCHAIN
+#define LBF_IGNORE_UX_TOP 0x800
+#define LBF_IGNORE_SLAVE 0xC00
+#endif
 struct lb_env {
 	struct sched_domain	*sd;
 
@@ -8702,6 +8950,17 @@ static
 int can_migrate_task(struct task_struct *p, struct lb_env *env)
 {
 	int tsk_cache_hot;
+#ifdef CONFIG_TPD
+	struct root_domain *rd = cpu_rq(smp_processor_id())->rd;
+	int mid_core;
+
+	if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+		/*avoid task migrate to wrong tpd suggested cpu*/
+		mid_core = rd->max_cap_orig_cpu;
+		if (tpd_check(p, env->dst_cpu, rd->min_cap_orig_cpu, mid_core, rd->max_cap_orig_cpu))
+			return 0;
+	}
+#endif
 
 	lockdep_assert_held(&env->src_rq->lock);
 
@@ -8770,6 +9029,13 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 	/* Don't detach task if it doesn't fit on the destination */
 	if (env->flags & LBF_IGNORE_BIG_TASKS &&
 		!task_fits_max(p, env->dst_cpu))
+		return 0;
+#endif
+#ifdef CONFIG_OPCHAIN
+	//2020-05-19, add for uxrealm CONFIG_OPCHAIN
+	if (env->flags & LBF_IGNORE_UX_TOP && is_opc_task(p, UT_FORE))
+		return 0;
+	if (env->flags & LBF_IGNORE_SLAVE && UTASK_SLAVE(p))
 		return 0;
 #endif
 
@@ -8863,6 +9129,10 @@ static int detach_tasks(struct lb_env *env)
 	unsigned long load;
 	int detached = 0;
 	int orig_loop = env->loop;
+#ifdef CONFIG_OPCHAIN
+	//2020-05-19, add for uxrealm CONFIG_OPCHAIN
+	int src_claim = opc_get_claim_on_cpu(env->src_cpu);
+#endif
 
 	lockdep_assert_held(&env->src_rq->lock);
 
@@ -8872,8 +9142,15 @@ static int detach_tasks(struct lb_env *env)
 	if (!same_cluster(env->dst_cpu, env->src_cpu))
 		env->flags |= LBF_IGNORE_PREFERRED_CLUSTER_TASKS;
 
-	if (cpu_capacity(env->dst_cpu) < cpu_capacity(env->src_cpu))
+	if (cpu_capacity(env->dst_cpu) < cpu_capacity(env->src_cpu)) {
 		env->flags |= LBF_IGNORE_BIG_TASKS;
+#ifdef CONFIG_OPCHAIN
+		if (src_claim == 1)
+			env->flags |= LBF_IGNORE_UX_TOP | LBF_IGNORE_SLAVE;
+		else if (src_claim == -1)
+			env->flags |= LBF_IGNORE_SLAVE;
+#endif
+	}
 
 redo:
 	while (!list_empty(tasks)) {
@@ -8960,6 +9237,11 @@ next:
 		tasks = &env->src_rq->cfs_tasks;
 		env->flags &= ~(LBF_IGNORE_BIG_TASKS |
 				LBF_IGNORE_PREFERRED_CLUSTER_TASKS);
+#ifdef CONFIG_OPCHAIN
+		//2020-05-19, add for uxrealm CONFIG_OPCHAIN
+		if (env->flags & LBF_IGNORE_SLAVE)
+			env->flags &= ~LBF_IGNORE_SLAVE;
+#endif
 		env->loop = orig_loop;
 		goto redo;
 	}

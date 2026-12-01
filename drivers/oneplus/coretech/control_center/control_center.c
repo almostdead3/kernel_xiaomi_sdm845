@@ -320,7 +320,7 @@ static struct list_head cc_request_list;
 static struct list_head cc_pending_list;
 static DEFINE_SPINLOCK(cc_async_lock);
 static struct workqueue_struct *cc_wq;
-extern cc_cal_next_freq_with_extra_util(
+extern unsigned int cc_cal_next_freq_with_extra_util(
 	struct cpufreq_policy *pol, unsigned int next_freq);
 extern void clk_get_ddr_freq(u64* val);
 static void cc_queue_rq(struct cc_command *cc);
@@ -388,8 +388,8 @@ static inline int cc_get_cpu_idx(int cluster)
 {
 	switch (cluster) {
 	case 0: return cc_get_online_cpu(0, 3);
-	case 1: return cc_get_online_cpu(4, 6);
-	case 2: return cc_get_online_cpu(7, 7);
+	/* SDM845: cpu4-7 are one cluster, there is no cluster 2 */
+	case 1: return cc_get_online_cpu(4, 7);
 	}
 	return -1;
 }
@@ -496,7 +496,8 @@ static void cc_adjust_cpufreq(struct cc_command* cc)
 
 		get_online_cpus();
 		/* force trigger cpufreq change */
-		pol = cpufreq_cpu_get(cc_get_cpu_idx(clus));
+		cpu = cc_get_cpu_idx(clus);
+		pol = (cpu < 0) ? NULL : cpufreq_cpu_get(cpu);
 		if (unlikely(!pol)) {
 			put_online_cpus();
 			return;
@@ -538,8 +539,8 @@ out:
 static inline u64 cc_ddr_to_devfreq(u64 val)
 {
 	int i;
-	u64 ddr_devfreq_avail_freq[] = { 0, 2597, 2929, 3879, 5161, 5931, 6881, 7980, 10437 };
-	u64 ddr_aop_mapping_freq[] = { 0, 681, 768, 1017, 1353, 1555, 1804, 2092, 2736 };
+	u64 ddr_devfreq_avail_freq[] = { 0, 2597, 2929, 3879, 4943, 5931, 6881 };
+	u64 ddr_aop_mapping_freq[] = { 0, 681, 768, 1017, 1296, 1555, 1804 };
 
 	/* map to devfreq whlie config is enabled */
 	for (i = ARRAY_SIZE(ddr_devfreq_avail_freq) - 1; i >= 0; --i) {
@@ -606,7 +607,8 @@ static void cc_tb_freq_boost(struct cc_command *cc)
 		if (!cc->params[clus])
 			continue;
 
-		pol = cpufreq_cpu_get(cc_get_cpu_idx(clus));
+		cpu = cc_get_cpu_idx(clus);
+		pol = (cpu < 0) ? NULL : cpufreq_cpu_get(cpu);
 		if (unlikely(!pol))
 			continue;
 
@@ -697,10 +699,10 @@ bool cc_is_ddrfreq_related(const char* name)
 
 	/* ddrfreq voting device */
 	CC_DDRFREQ_CHECK(name, "soc:qcom,gpubw");
-	CC_DDRFREQ_CHECK(name, "soc:qcom,cpu-llcc-ddr-bw");
-	CC_DDRFREQ_CHECK(name, "soc:qcom,cpu4-cpu-ddr-latfloor");
-	CC_DDRFREQ_CHECK(name, "soc:qcom,cpu0-llcc-ddr-lat");
-	CC_DDRFREQ_CHECK(name, "soc:qcom,cpu4-llcc-ddr-lat");
+	CC_DDRFREQ_CHECK(name, "soc:qcom,llccbw");
+	CC_DDRFREQ_CHECK(name, "soc:qcom,mincpubw");
+	CC_DDRFREQ_CHECK(name, "soc:qcom,memlat-cpu0");
+	CC_DDRFREQ_CHECK(name, "soc:qcom,memlat-cpu4");
 	//CC_DDRFREQ_CHECK(name, "aa00000.qcom,vidc:arm9_bus_ddr");
 	//CC_DDRFREQ_CHECK(name, "aa00000.qcom,vidc:venus_bus_ddr");
 	return false;

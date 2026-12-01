@@ -1962,6 +1962,14 @@ static inline unsigned long cpu_util(int cpu)
 	return __cpu_util(cpu, 0);
 }
 
+#ifdef CONFIG_IM
+extern int group_show(struct seq_file *m, void *v);
+extern void group_remove(void);
+#else
+static inline int group_show(struct seq_file *m, void *v) {return 0; }
+static inline void group_remove(void) {}
+#endif
+
 struct sched_walt_cpu_load {
 	unsigned long prev_window_util;
 	unsigned long nl;

@@ -35,6 +35,12 @@
 #include <linux/sched.h>
 #endif
 #include <trace/events/power.h>
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
+#ifdef CONFIG_PCCORE
+#include <oneplus/houston/houston_helper.h>
+#endif
 
 static LIST_HEAD(cpufreq_policy_list);
 
@@ -622,14 +628,31 @@ EXPORT_SYMBOL_GPL(cpufreq_disable_fast_switch);
 unsigned int cpufreq_driver_resolve_freq(struct cpufreq_policy *policy,
 					 unsigned int target_freq)
 {
+#ifdef CONFIG_PCCORE
+	unsigned int min_target;
+#endif
+
+#ifdef CONFIG_CONTROL_CENTER
+	if (likely(policy->cc_enable))
+		target_freq = clamp_val(target_freq, policy->cc_min, policy->cc_max);
+#endif
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
+#ifdef CONFIG_PCCORE
+	min_target = clamp_val(policy->min, policy->min, policy->max);
+	policy->min_idx = cpufreq_frequency_table_target(policy, min_target, CPUFREQ_RELATION_L);
+#endif
 	policy->cached_target_freq = target_freq;
 
 	if (cpufreq_driver->target_index) {
 		int idx;
-
+#ifdef CONFIG_PCCORE
 		idx = cpufreq_frequency_table_target(policy, target_freq,
-						     CPUFREQ_RELATION_L);
+			(get_op_select_freq_enable() &&
+				(ht_pcc_alwayson() || !ccdm_any_hint())) ? CPUFREQ_RELATION_OP : CPUFREQ_RELATION_L);
+		trace_cpu_frequency_select(target_freq, policy->freq_table[idx].frequency, idx, policy->cpu, 1);
+#else
+		idx = cpufreq_frequency_table_target(policy, target_freq, CPUFREQ_RELATION_L);
+#endif
 		policy->cached_resolved_idx = idx;
 		return policy->freq_table[idx].frequency;
 	}
@@ -1199,6 +1222,9 @@ static struct cpufreq_policy *cpufreq_policy_alloc(unsigned int cpu)
 	INIT_LIST_HEAD(&policy->policy_list);
 	init_rwsem(&policy->rwsem);
 	spin_lock_init(&policy->transition_lock);
+#ifdef CONFIG_CONTROL_CENTER
+	spin_lock_init(&policy->cc_lock);
+#endif
 	init_waitqueue_head(&policy->transition_wait);
 	init_completion(&policy->kobj_unregister);
 	INIT_WORK(&policy->update, handle_update);
@@ -1330,6 +1356,12 @@ static int cpufreq_online(unsigned int cpu)
 	} else {
 		policy->min = policy->user_policy.min;
 		policy->max = policy->user_policy.max;
+#ifdef CONFIG_CONTROL_CENTER
+		spin_lock(&policy->cc_lock);
+		policy->cc_min = policy->min;
+		policy->cc_max = policy->max;
+		spin_unlock(&policy->cc_lock);
+#endif
 	}
 
 	if (cpufreq_driver->get && !cpufreq_driver->setpolicy) {
@@ -1974,6 +2006,9 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
         ret = cpufreq_driver->fast_switch(policy, target_freq);
+#ifdef CONFIG_PCCORE
+	trace_cpu_frequency_select(target_freq, ret, -2, policy->cpu, 2);
+#endif
 	if (ret)
 		cpufreq_times_record_transition(policy, ret);
 
@@ -2064,6 +2099,65 @@ static int __target_index(struct cpufreq_policy *policy, int index)
 	return retval;
 }
 
+#ifdef CONFIG_PCCORE
+/*
+ * OnePlus does this in qcom_cpufreq_hw_fast_switch(). SDM845 (clk-cpu-osm) has
+ * no fast switch, so it is done here, where policy->cur and the transition
+ * notifiers still see the frequency which is really programmed.
+ */
+static int pccore_select_index(struct cpufreq_policy *policy,
+			       unsigned int target_freq, int index)
+{
+	int dp_level = get_op_level();
+	bool op_enable = get_op_select_freq_enable();
+	int dp_level_mode = get_op_fd_mode();
+	int idx_cache;
+
+	if (index < 0)
+		return index;
+
+	idx_cache = index;
+	if (op_enable) {
+		if (!ht_pcc_alwayson() && ccdm_any_hint())
+			goto done;
+		if (dp_level_mode == 2) {
+			if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
+				index = find_prefer_pd(policy->cpu, index, true, dp_level);
+			else
+				index = find_prefer_pd(policy->cpu, index, false, dp_level);
+
+		} else if (dp_level_mode == 1) {
+
+			if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING) {
+
+				if (index - dp_level >= 0)
+					index -= dp_level;
+				else
+					index = 0;
+			} else {
+				int max = cpufreq_table_count_valid_entries(policy);
+
+				if (index + dp_level > max)
+					index = max;
+				else
+					index += dp_level;
+			}
+		}
+
+		/* SDM845 tables have unusable entries between the valid ones */
+		if (policy->freq_table[index].frequency == CPUFREQ_ENTRY_INVALID)
+			index = idx_cache;
+
+		if (policy->freq_table[index].frequency < policy->min)
+			index = policy->min_idx;
+	}
+done:
+	trace_find_freq(idx_cache, target_freq, index, policy->freq_table[index].frequency,
+		policy->cpu, op_enable, dp_level_mode, dp_level);
+	return index;
+}
+#endif
+
 int __cpufreq_driver_target(struct cpufreq_policy *policy,
 			    unsigned int target_freq,
 			    unsigned int relation)
@@ -2074,6 +2168,10 @@ int __cpufreq_driver_target(struct cpufreq_policy *policy,
 	if (cpufreq_disabled())
 		return -ENODEV;
 
+#ifdef CONFIG_CONTROL_CENTER
+	if (likely(policy->cc_enable))
+		target_freq = clamp_val(target_freq, policy->cc_min, policy->cc_max);
+#endif
 	/* Make sure that target_freq is within supported range */
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
@@ -2090,6 +2188,10 @@ int __cpufreq_driver_target(struct cpufreq_policy *policy,
 		return -EINVAL;
 
 	index = cpufreq_frequency_table_target(policy, target_freq, relation);
+
+#ifdef CONFIG_PCCORE
+	index = pccore_select_index(policy, target_freq, index);
+#endif
 
 	return __target_index(policy, index);
 }
@@ -2355,6 +2457,12 @@ static int cpufreq_set_policy(struct cpufreq_policy *policy,
 
 	policy->min = new_policy->min;
 	policy->max = new_policy->max;
+#ifdef CONFIG_CONTROL_CENTER
+	spin_lock(&policy->cc_lock);
+	policy->cc_min = policy->min;
+	policy->cc_max = policy->max;
+	spin_unlock(&policy->cc_lock);
+#endif
 	trace_cpu_frequency_limits(policy->max, policy->min, policy->cpu);
 
 	policy->cached_target_freq = UINT_MAX;

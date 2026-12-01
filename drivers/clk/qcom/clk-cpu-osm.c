@@ -792,6 +792,16 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 	}
 	table[i].frequency = CPUFREQ_TABLE_END;
 
+#ifdef CONFIG_PCCORE
+	{
+		unsigned int k;
+
+		for (k = 0; k < i && k < parent->num_entries; k++)
+			pccore_set_pd(policy->cpu, k,
+				      parent->osm_table[k].virtual_corner);
+	}
+#endif
+
 	ret = cpufreq_table_validate_and_show(policy, table);
 	if (ret) {
 		pr_err("%s: invalid frequency table: %d\n", __func__, ret);

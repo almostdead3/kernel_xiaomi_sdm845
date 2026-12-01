@@ -53,9 +53,9 @@ static const char *ht_monitor_case[HT_MONITOR_SIZE] = {
 	"clus_2_min", "clus_2_cur", "clus_2_max", "clus_2_iso",
 	"gpu_cur", "voltage_now", "current_now", "hw_instruction",
 	"hw_cache_miss", "hw_cycle",
-	"cpu-0-0-usr", "cpu-0-1-usr", "cpu-0-2-usr", "cpu-0-3-usr",
-	"cpu-1-0-usr", "cpu-1-1-usr", "cpu-1-2-usr", "cpu-1-3-usr",
-	"cpu-1-4-usr", "cpu-1-5-usr", "cpu-1-6-usr", "cpu-1-7-usr",
+	"cpu0-silver-usr", "cpu1-silver-usr", "cpu2-silver-usr", "cpu3-silver-usr",
+	"cpu0-gold-usr", "cpu0-gold-usr", "cpu1-gold-usr", "cpu1-gold-usr",
+	"cpu2-gold-usr", "cpu2-gold-usr", "cpu3-gold-usr", "cpu3-gold-usr",
 	"shell_front", "shell_frame", "shell_back",
 	"util-0", "util-1", "util-2", "util-3", "util-4",
 	"util-5", "util-6", "util-7",
@@ -185,7 +185,9 @@ module_param_named(bat_sample_high_resolution, bat_sample_high_resolution, bool,
 static unsigned long bat_update_period_us = 1000000; // 1 sec
 module_param_named(bat_update_period_us, bat_update_period_us, ulong, 0664);
 
+#ifdef HT_BATTERY
 extern void bq27541_force_update_current(void);
+#endif
 
 /* fps boost switch */
 static bool fps_boost_enable = true;
@@ -292,12 +294,18 @@ static struct class *driver_class;
 static struct cdev cdev;
 
 /* helper */
+/* 4.9 WALT has no ravg.demand_scaled */
+static inline u16 ht_demand_scaled(struct task_struct *p)
+{
+	return div64_u64((u64) p->ravg.demand << SCHED_CAPACITY_SHIFT,
+			sched_ravg_window);
+}
+
 static inline int cpu_to_clus(int cpu)
 {
 	switch (cpu) {
 	case 0: case 1: case 2: case 3: return 0;
-	case 4: case 5: case 6: return 1;
-	case 7: return 2;
+	case 4: case 5: case 6: case 7: return 1;
 	}
 	return 0;
 }
@@ -314,11 +322,11 @@ static inline int clus_to_cpu(int clus)
 
 static inline u64 ddr_find_target(u64 target) {
 	int i;
-	u64 ddr_options[12] = {
-		200, 300, 451, 547, 681, 768, 1017, 1353, 1555, 1804, 2092, 2736
+	u64 ddr_options[10] = {
+		200, 300, 451, 547, 681, 768, 1017, 1296, 1555, 1804
 	};
 
-	for (i = 11; i >= 0; --i) {
+	for (i = 9; i >= 0; --i) {
 		if (target >= ddr_options[i]) {
 			target = ddr_options[i];
 			break;
@@ -407,6 +415,7 @@ static inline int ht_get_temp(int monitor_idx)
 	return temp;
 }
 
+#ifdef HT_BATTERY
 static inline void ht_update_battery(void)
 {
 	static u64 prev = 0;
@@ -422,6 +431,7 @@ static inline void ht_update_battery(void)
 		ht_logv("fix update battery timestamp\n");
 	}
 }
+#endif
 
 static inline u64 ht_get_iowait_time(int cpu)
 {
@@ -858,7 +868,7 @@ void ht_collect_perf_data(struct work_struct *work)
 		 * 3. enter frequency not higher than threshold
 		 */
 		if (parcel.queued_ts_us - rtg_task->rtg_ts >= 1000000 /* 1 sec */ ||
-				rtg_task->ravg.demand_scaled < base_util ||
+				ht_demand_scaled(rtg_task) < base_util ||
 				rtg_task->rtg_peak < rtg_filter_cnt) {
 			list_del_init(&rtg_task->rtg_node);
 			im_unset_flag(rtg_task, IM_ENQUEUE);
@@ -1519,7 +1529,7 @@ void ht_register_cpu_util(unsigned int cpu, unsigned int first_cpu,
 {
 	struct ht_util_pol *hus;
 
-	switch (first_cpu) {
+	switch (cpu) {
 	case 0: case 1: case 2: case 3: hus = &ht_utils[0]; break;
 	case 4: case 5: case 6: hus = &ht_utils[1]; break;
 	case 7: hus = &ht_utils[2]; break;
@@ -1573,11 +1583,14 @@ void ht_register_thermal_zone_device(struct thermal_zone_device *tzd)
 	ht_logi("tzd: %s id: %d\n", tzd->type, tzd->id);
 	idx = ht_mapping_tags(tzd->type);
 
-	if (idx > HT_THERM_2)
-		return;
-	if (ht_tzd_idx <= HT_THERM_2 && !monitor.tzd[idx]) {
-		++ht_tzd_idx;
-		monitor.tzd[idx] = tzd;
+	/* one sensor may fill more than one slot */
+	for (; idx <= HT_THERM_2; ++idx) {
+		if (strcmp(tzd->type, ht_monitor_case[idx]))
+			continue;
+		if (ht_tzd_idx <= HT_THERM_2 && !monitor.tzd[idx]) {
+			++ht_tzd_idx;
+			monitor.tzd[idx] = tzd;
+		}
 	}
 }
 
@@ -1718,8 +1731,13 @@ static unsigned int ht_ctl_poll(struct file *fp, poll_table *wait)
 static void ht_collect_system_data(struct ai_parcel *p)
 {
 	struct cpufreq_policy *pols[HT_CLUSTERS];
+#ifdef HT_BATTERY
 	union power_supply_propval prop = {0, };
-	int i, ret;
+#endif
+	int i;
+#ifdef HT_BATTERY
+	int ret;
+#endif
 
 	pols[0] = cpufreq_cpu_get(CLUS_0_IDX);
 	pols[1] = cpufreq_cpu_get(CLUS_1_IDX);
@@ -1743,6 +1761,7 @@ static void ht_collect_system_data(struct ai_parcel *p)
 	p->gpu_freq = gpwr? (int) kgsl_pwrctrl_active_freq(gpwr): 0;
 	ht_query_ddrfreq(&p->ddr_freq);
 	p->ddr_voting = cc_get_expect_ddrfreq();
+#ifdef HT_BATTERY
 	if (bat_query) {
 		ht_update_battery();
 		ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
@@ -1750,6 +1769,7 @@ static void ht_collect_system_data(struct ai_parcel *p)
 		ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 		p->curr_now = ret >= 0? prop.intval: 0;
 	}
+#endif
 	/* utils */
 	p->utils[0] = ht_utils[0].utils[0]? (u64) *(ht_utils[0].utils[0]): 0;
 	p->utils[1] = ht_utils[0].utils[1]? (u64) *(ht_utils[0].utils[1]): 0;
@@ -1895,6 +1915,7 @@ static long ht_ctl_ioctl(struct file *file, unsigned int cmd, unsigned long __us
 						break;
 					case 1:
 						ht_cpuload_helper(1, 3, &cli);
+						ht_cpuload_helper(2, 1, &cli);
 						break;
 					case 2:
 						ht_cpuload_helper(2, 1, &cli);
@@ -1937,9 +1958,12 @@ static long ht_ctl_ioctl(struct file *file, unsigned int cmd, unsigned long __us
 	case HT_IOC_FPS_PARTIAL_SYS_INFO:
 	{
 		struct ht_partial_sys_info data;
+#ifdef HT_BATTERY
 		union power_supply_propval prop = {0, };
 		int ret;
+#endif
 
+#ifdef HT_BATTERY
 		if (ht_disable_fps_stabilizer_bat) {
 			data.volt = data.curr = 0;
 		} else {
@@ -1949,6 +1973,9 @@ static long ht_ctl_ioctl(struct file *file, unsigned int cmd, unsigned long __us
 			ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 			data.curr = ret >= 0? prop.intval: 0;
 		}
+#else
+		data.volt = data.curr = 0;
+#endif
 
 		data.utils[0] = ht_utils[0].utils[0]? (u64) *(ht_utils[0].utils[0]): 0;
 		data.utils[1] = ht_utils[0].utils[1]? (u64) *(ht_utils[0].utils[1]): 0;
@@ -1984,10 +2011,14 @@ static const struct file_operations ht_ctl_fops = {
 
 static void ht_collect_data(void)
 {
+#ifdef HT_BATTERY
 	union power_supply_propval prop = {0, };
+#endif
 	struct cpufreq_policy *pol;
 	int idx;
+#ifdef HT_BATTERY
 	int ret;
+#endif
 	int num = 0;
 
 	if (unlikely(!ht_enable))
@@ -2064,12 +2095,14 @@ static void ht_collect_data(void)
 	monitor.buf->data[idx][HT_UTIL_6] = ht_utils[1].utils[2]? (u64) *(ht_utils[1].utils[2]): 0;
 	monitor.buf->data[idx][HT_UTIL_7] = ht_utils[2].utils[0]? (u64) *(ht_utils[2].utils[0]): 0;
 
+#ifdef HT_BATTERY
 	/* battery part */
 	ht_update_battery();
 	ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
 	monitor.buf->data[idx][HT_BAT_VOLT_NOW] = ret >= 0? prop.intval: 0;
 	ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 	monitor.buf->data[idx][HT_BAT_CURR_NOW] = ret >= 0? prop.intval: 0;
+#endif
 
 	/* render & rtg util part*/
 	monitor.buf->data[idx][HT_RENDER_PID] = RenPid;
@@ -2430,9 +2463,9 @@ void ht_rtg_list_add_tail(struct task_struct *task)
 		return;
 
 	ht_logv("rtg task add list: %s(%d) util: %d, peak: %d\n",
-		task->comm, task->pid, task->ravg.demand_scaled, task->rtg_peak);
+		task->comm, task->pid, ht_demand_scaled(task), task->rtg_peak);
 
-	if (task->ravg.demand_scaled < base_util)
+	if (ht_demand_scaled(task) < base_util)
 		return;
 
 	time = ktime_to_us(ktime_get());
@@ -2479,7 +2512,7 @@ void ht_rtg_list_del(struct task_struct *task)
 	spin_lock(&ht_rtg_lock);
 	if (!list_empty(&task->rtg_node)) {
 		ht_logv("rtg task del list: %s(%d) util: %d, peak: %d\n",
-			task->comm, task->pid, task->ravg.demand_scaled, task->rtg_peak);
+			task->comm, task->pid, ht_demand_scaled(task), task->rtg_peak);
 		list_del_init(&task->rtg_node);
 		im_unset_flag(task, IM_ENQUEUE);
 	}
@@ -2499,7 +2532,7 @@ static int rtg_dump_show(char *buf, const struct kernel_param *kp)
 	cnt += snprintf(buf + cnt, PAGE_SIZE - cnt, "RTG list: comm, pid, util, peak, cnt, delta ts, ts\n");
 	list_for_each_entry(t, &ht_rtg_head, rtg_node) {
 		cnt += snprintf(buf + cnt, PAGE_SIZE - cnt, "%s %d %hu %u %u %lld %lld\n",
-				t->comm, t->pid, t->ravg.demand_scaled,
+				t->comm, t->pid, ht_demand_scaled(t),
 				t->rtg_peak, t->rtg_cnt,
 				time - t->rtg_ts, t->rtg_ts);
 		++size;
@@ -2535,10 +2568,10 @@ static int get_util(bool isRender, int *num)
 	if (!isRender) {
 		spin_lock(&ht_rtg_lock);
 		list_for_each_entry(t, &ht_rtg_head, rtg_node) {
-			util += t->ravg.demand_scaled;
+			util += ht_demand_scaled(t);
 			(*num)++;
 			ht_logv("RTG: comm:%s pid:%d util:%lu\n",
-					t->comm, t->pid, t->ravg.demand_scaled);
+					t->comm, t->pid, ht_demand_scaled(t));
 		}
 		spin_unlock(&ht_rtg_lock);
 	} else {
@@ -2547,9 +2580,9 @@ static int get_util(bool isRender, int *num)
 				ht_perf_event_node) {
 			if (RenPid != t->pid)
 				continue;
-			util = t->ravg.demand_scaled;
+			util = ht_demand_scaled(t);
 			ht_logv("Render: comm:%s pid:%d util:%lu\n",
-					t->comm, t->pid, t->ravg.demand_scaled);
+					t->comm, t->pid, ht_demand_scaled(t));
 			break;
 		}
 		spin_unlock(&ht_perf_event_lock);
