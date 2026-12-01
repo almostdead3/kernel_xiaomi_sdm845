@@ -1,6 +1,6 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
-#include <linux/sched/signal.h>
+#include <linux/sched.h>
 #include <linux/oem/tpd.h>
 #include <linux/cred.h>
 #include <linux/oem/im.h>

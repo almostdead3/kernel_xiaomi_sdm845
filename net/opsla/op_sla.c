@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 
 #include <slalib/op_sla.h>
+#include <linux/netfilter/nf_conntrack_dns.h>
 
 extern void (*statistic_dev_rtt)(struct sock *sk, long rtt);
 
@@ -1831,8 +1832,7 @@ static int op_sla_set_game_start_state(struct nlmsghdr *nlh)
 	return	0;
 }
 
-static int sla_netlink_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
-			       struct netlink_ext_ack *extack)
+static int sla_netlink_rcv_msg(struct sk_buff *skb, struct nlmsghdr *nlh)
 {
 	int ret = 0;
 

@@ -409,6 +409,9 @@ do {						\
 	*(_fsgid) = __cred->fsgid;		\
 } while(0)
 
+extern bool is_fg(int uid);
+#define task_is_fg(task) (is_fg(task_uid(task).val) ? 1 : 0)
+
 #ifdef CONFIG_ONEPLUS_FG_OPT
 extern bool is_fg(int uid);
 #define current_is_fg() (is_fg(current_uid().val) ? 1 : 0)

@@ -7,6 +7,10 @@
 #include "../../../../kernel/sched/sched.h"
 #define TID_MAGIC 0x57590000
 
+/* 4.9 has no NOCLOCK flags, enqueue_task() updates the rq clock itself */
+#define DEQUEUE_NOCLOCK 0
+#define ENQUEUE_NOCLOCK 0
+
 struct task_struct *get_futex_owner(u32 __user *uaddr2) 
 {
 	int owner_tid = -1;
@@ -69,7 +73,7 @@ void uxchain_mutex_list_add(struct task_struct *task, struct list_head *entry, s
 {
 	struct task_struct *owner;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,14,0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,9,0)
 	owner = __mutex_owner(lock);
 #else
 	owner = lock->owner;

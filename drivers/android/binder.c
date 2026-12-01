@@ -71,6 +71,7 @@
 #include <linux/pid_namespace.h>
 #include <linux/security.h>
 #include <linux/spinlock.h>
+#include <linux/oem/im.h>
 #include "binder_alloc.h"
 #include "binder_trace.h"
 
@@ -1172,6 +1173,9 @@ static void binder_do_set_priority(struct task_struct *task,
 	int priority; /* user-space prio value */
 	bool has_cap_nice;
 	unsigned int policy = desired.sched_policy;
+
+	if (im_hwc(task) || task->prio < MAX_RT_PRIO)
+		return;
 
 	if (task->policy == policy && task->normal_prio == desired.prio)
 		return;
