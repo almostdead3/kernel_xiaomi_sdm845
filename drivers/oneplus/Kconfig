@@ -1,0 +1,4 @@
+
+source "drivers/oneplus/coretech/Kconfig"
+source "drivers/oneplus/fs/Kconfig"
+source "drivers/oneplus/opslalib/Kconfig"
