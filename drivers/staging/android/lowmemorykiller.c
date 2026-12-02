@@ -93,6 +93,12 @@ static int lmk_fast_run = 1;
 
 static unsigned long lowmem_deathpending_timeout;
 
+/*  bin.zhong@ASTI add for CONFIG_SMART_BOOST */
+unsigned long get_max_minfree(void)
+{
+	return (unsigned long)lowmem_minfree[lowmem_minfree_size - 1];
+}
+
 #ifdef CONFIG_ANDROID_LMK_NOTIFY_TRIGGER
 static struct shrink_control lowmem_notif_sc = {GFP_KERNEL, 0};
 static int lowmem_minfree_notif_trigger;

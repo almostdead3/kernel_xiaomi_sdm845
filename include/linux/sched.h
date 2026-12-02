@@ -865,6 +865,12 @@ struct signal_struct {
 	 * oom
 	 */
 	bool oom_flag_origin;
+#ifdef CONFIG_MEMPLUS
+	spinlock_t reclaim_state_lock;
+	unsigned long reclaim_timeout;
+	int swapin_should_readahead_m;
+	int memplus_type;
+#endif
 	short oom_score_adj;		/* OOM kill score adjustment */
 	short oom_score_adj_min;	/* OOM kill score adjustment min value.
 					 * Only settable by CAP_SYS_RESOURCE. */
@@ -1805,6 +1811,12 @@ struct task_struct {
 #endif
 
 	struct list_head tasks;
+
+#ifdef CONFIG_ADJ_CHAIN
+	struct list_head adj_chain_tasks;
+	u32 adj_chain_status;
+#endif
+
 #ifdef CONFIG_SMP
 	struct plist_node pushable_tasks;
 	struct rb_node pushable_dl_tasks;
@@ -2241,6 +2253,29 @@ struct task_struct {
 	/* A live task holds one reference. */
 	atomic_t stack_refcount;
 #endif
+	/* Curtis, 20180109, opchain*/
+	u64 utask_tag;
+	u64 utask_tag_base;
+	int etask_claim;
+	int claim_cpu;
+	bool utask_slave;
+	/* Ted, 20180425, non-exist dcache*/
+	struct nedf_node *nn;
+
+#ifdef CONFIG_SMART_BOOST
+	int hot_count;
+#endif
+
+#ifdef CONFIG_TPD
+	int tpd;
+	int dtpd;  /* dynamic tpd task */
+	int dtpdg; /* dynamic tpd task group */
+#endif
+
+#ifdef CONFIG_OPLUS_FEATURE_FUSE_FS_SHORTCIRCUIT
+	struct fuse_package *fpack;
+#endif /* CONFIG_OPLUS_FEATURE_FUSE_FS_SHORTCIRCUIT */
+
 /* CPU-specific state of this task */
 	struct thread_struct thread;
 /*
