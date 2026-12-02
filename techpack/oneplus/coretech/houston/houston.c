@@ -420,6 +420,7 @@ static inline void ht_update_battery(void)
 	static u64 prev = 0;
 	u64 cur = ktime_to_us(ktime_get());
 
+	/* battery stuff disabled
 	if (cur - prev >= bat_update_period_us) {
 //		if (bat_sample_high_resolution)
 //			bq27541_force_update_current();
@@ -429,6 +430,8 @@ static inline void ht_update_battery(void)
 		prev = cur;
 		ht_logv("fix update battery timestamp\n");
 	}
+	*/
+	prev = cur;
 }
 
 static inline u64 ht_get_iowait_time(int cpu)
@@ -1605,10 +1608,12 @@ void ht_register_power_supply(struct power_supply *psy)
 		return;
 
 	ht_logi("ht power supply list %s\n", psy->desc->name);
+	/* battery stuff disabled
 	if (!strcmp(psy->desc->name, "battery")) {
 		monitor.psy = psy;
 		ht_logi("ht power supply registed %s\n", psy->desc->name);
 	}
+	*/
 }
 
 static int ht_fps_data_sync_store(const char *buf, const struct kernel_param *kp)
@@ -1733,6 +1738,7 @@ static void ht_collect_system_data(struct ai_parcel *p)
 	p->gpu_freq = gpwr? (int) kgsl_pwrctrl_active_freq(gpwr): 0;
 	ht_query_ddrfreq(&p->ddr_freq);
 	p->ddr_voting = cc_get_expect_ddrfreq();
+	/* battery stuff disabled
 	if (bat_query) {
 		ht_update_battery();
 		ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
@@ -1740,6 +1746,9 @@ static void ht_collect_system_data(struct ai_parcel *p)
 		ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 		p->curr_now = ret >= 0? prop.intval: 0;
 	}
+	*/
+	p->volt_now = 0;
+	p->curr_now = 0;
 	/* utils */
 	p->utils[0] = ht_utils[0].utils[0]? (u64) *(ht_utils[0].utils[0]): 0;
 	p->utils[1] = ht_utils[0].utils[1]? (u64) *(ht_utils[0].utils[1]): 0;
@@ -1931,6 +1940,7 @@ static long ht_ctl_ioctl(struct file *file, unsigned int cmd, unsigned long __us
 		union power_supply_propval prop = {0, };
 		int ret;
 
+		/* battery stuff disabled
 		if (ht_disable_fps_stabilizer_bat) {
 			data.volt = data.curr = 0;
 		} else {
@@ -1940,6 +1950,8 @@ static long ht_ctl_ioctl(struct file *file, unsigned int cmd, unsigned long __us
 			ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 			data.curr = ret >= 0? prop.intval: 0;
 		}
+		*/
+		data.volt = data.curr = 0;
 
 		// related to cpu cluster configuration
 		// clus 0
@@ -2061,12 +2073,15 @@ static void ht_collect_data(void)
 	monitor.buf->data[idx][HT_UTIL_6] = ht_utils[1].utils[2]? (u64) *(ht_utils[1].utils[2]): 0;
 	monitor.buf->data[idx][HT_UTIL_7] = ht_utils[2].utils[0]? (u64) *(ht_utils[2].utils[0]): 0;
 
-	/* battery part */
+	/* battery part disabled
 	ht_update_battery();
 	ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
 	monitor.buf->data[idx][HT_BAT_VOLT_NOW] = ret >= 0? prop.intval: 0;
 	ret = power_supply_get_property(monitor.psy, POWER_SUPPLY_PROP_CURRENT_NOW, &prop);
 	monitor.buf->data[idx][HT_BAT_CURR_NOW] = ret >= 0? prop.intval: 0;
+	*/
+	monitor.buf->data[idx][HT_BAT_VOLT_NOW] = 0;
+	monitor.buf->data[idx][HT_BAT_CURR_NOW] = 0;
 
 	/* render & rtg util part*/
 	monitor.buf->data[idx][HT_RENDER_PID] = RenPid;
