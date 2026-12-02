@@ -12,6 +12,12 @@
 #include <trace/events/sched.h>
 
 #include "walt.h"
+#ifdef CONFIG_CONTROL_CENTER
+#include <linux/oem/control_center.h>
+#endif
+#ifdef CONFIG_IM
+#include <linux/oem/im.h>
+#endif
 
 int sched_rr_timeslice = RR_TIMESLICE;
 int sysctl_sched_rr_timeslice = (MSEC_PER_SEC / HZ) * RR_TIMESLICE;
@@ -1782,6 +1788,12 @@ static int find_lowest_rq(struct task_struct *task)
 
 		placement_boost = sched_boost() == FULL_THROTTLE_BOOST ?
 				  sched_boost_policy() : SCHED_BOOST_NONE;
+#if defined(CONFIG_CONTROL_CENTER) && defined(CONFIG_IM)
+		if (!placement_boost &&
+		    (im_hwc(task) ||
+		     (im_sf(task) && ccdm_get_hint(CCDM_TB_PLACE_BOOST))))
+			placement_boost = SCHED_BOOST_ON_BIG;
+#endif
 		best_capacity = placement_boost ? 0 : ULONG_MAX;
 
 		rcu_read_lock();

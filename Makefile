@@ -378,6 +378,8 @@ USERINCLUDE    := \
 		-I$(objtree)/include/generated/uapi \
                 -include $(srctree)/include/linux/kconfig.h
 
+USERINCLUDE  += -I$(srctree)/techpack/oneplus/include
+
 # Use LINUXINCLUDE when you must reference the include/ directory.
 # Needed to be compatible with the O= option
 LINUXINCLUDE    := \
@@ -388,6 +390,9 @@ LINUXINCLUDE    := \
 		-I$(objtree)/include
 
 LINUXINCLUDE	+= $(filter-out $(LINUXINCLUDE),$(USERINCLUDE))
+
+include $(srctree)/techpack/oneplus/config/coretech.conf
+LINUXINCLUDE    += -include $(srctree)/techpack/oneplus/config/coretech.h
 
 KBUILD_AFLAGS   := -D__ASSEMBLY__
 KBUILD_CFLAGS   := -Wall -Wundef -Wstrict-prototypes -Wno-trigraphs \

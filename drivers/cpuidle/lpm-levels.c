@@ -51,6 +51,9 @@
 #endif /* CONFIG_COMMON_CLK */
 #define CREATE_TRACE_POINTS
 #include <trace/events/trace_msm_low_power.h>
+#ifdef CONFIG_CONTROL_CENTER
+#include <oneplus/control_center/control_center_helper.h>
+#endif
 
 #define SCLK_HZ (32768)
 #define PSCI_POWER_STATE(reset) (reset << 30)
@@ -573,6 +576,9 @@ static int cpu_power_select(struct cpuidle_device *dev,
 	uint32_t next_wakeup_us = (uint32_t)sleep_us;
 	uint32_t *min_residency = get_per_cpu_min_residency(dev->cpu);
 	uint32_t *max_residency = get_per_cpu_max_residency(dev->cpu);
+#ifdef CONFIG_CONTROL_CENTER
+	int tb_ccdm_idx = dev->cpu + CCDM_TB_CPU_0_IDLE_BLOCK;
+#endif
 
 	if (((sleep_disabled || sleep_disabled_touch) && !cpu_isolated(dev->cpu)) || sleep_us < 0)
 		return best_level;
@@ -583,6 +589,13 @@ static int cpu_power_select(struct cpuidle_device *dev,
 
 	if (is_cpu_biased(dev->cpu) && (!cpu_isolated(dev->cpu)))
 		goto done_select;
+
+#ifdef CONFIG_CONTROL_CENTER
+	if (!cpu_isolated(dev->cpu) &&
+	    !time_after64(get_jiffies_64(), (u64)ccdm_get_hint(tb_ccdm_idx)))
+		goto done_select;
+	ccdm_update_hint_1(tb_ccdm_idx, ULLONG_MAX);
+#endif
 
 	for (i = 0; i < cpu->nlevels; i++) {
 		struct lpm_cpu_level *level = &cpu->levels[i];

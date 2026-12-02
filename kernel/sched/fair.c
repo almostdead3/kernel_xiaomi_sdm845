@@ -37,6 +37,23 @@
 #include "walt.h"
 #include <trace/events/sched.h>
 
+#ifdef CONFIG_HOUSTON
+#include <oneplus/houston/houston_helper.h>
+#endif
+#ifdef CONFIG_IM
+#include <linux/oem/im.h>
+#endif
+#ifdef CONFIG_CONTROL_CENTER
+#include <linux/oem/control_center.h>
+#endif
+#ifdef CONFIG_TPD
+#include <linux/oem/tpd.h>
+#endif
+
+#ifdef CONFIG_ONEPLUS_FG_OPT
+extern unsigned int ht_fuse_boost;
+#endif
+
 #ifdef CONFIG_SCHED_WALT
 
 static inline bool task_fits_max(struct task_struct *p, int cpu);
@@ -7224,6 +7241,29 @@ static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 
 	/* Find start CPU based on boost value */
 	cpu = start_cpu(p, boosted, fbt_env->rtg_target);
+#if defined(CONFIG_CONTROL_CENTER) && defined(CONFIG_IM)
+	if (im_rendering(p) &&
+			im_render_grouping_enable() &&
+			ccdm_get_hint(CCDM_TB_PLACE_BOOST) &&
+			task_util(p) > ccdm_get_min_util_threshold())
+		cpu = cpu_rq(smp_processor_id())->rd->max_cap_orig_cpu;
+#endif
+#ifdef CONFIG_IM
+	if (im_hwuiEx(p))
+		cpu = cpu_rq(smp_processor_id())->rd->max_cap_orig_cpu;
+#endif
+#ifdef CONFIG_ONEPLUS_FG_OPT
+	if (ht_fuse_boost && p->fuse_boost)
+		cpu = cpu_rq(smp_processor_id())->rd->max_cap_orig_cpu;
+#endif
+#ifdef CONFIG_TPD
+	if ((is_dynamic_tpd_task(p) || is_tpd_task(p)) && is_tpd_enable()) {
+		struct root_domain *tpd_rd = cpu_rq(smp_processor_id())->rd;
+
+		cpu = tpd_suggested(p, cpu == tpd_rd->min_cap_orig_cpu ? 0 : 1) ?
+				tpd_rd->max_cap_orig_cpu : tpd_rd->min_cap_orig_cpu;
+	}
+#endif
 	if (cpu < 0) {
 		schedstat_inc(p->se.statistics.nr_wakeups_fbt_no_cpu);
 		schedstat_inc(this_rq()->eas_stats.fbt_no_cpu);
@@ -7245,6 +7285,10 @@ static inline int find_best_target(struct task_struct *p, int *backup_cpu,
 		bool do_rotate = false, avoid_prev_cpu = false;
 
 		cpumask_copy(&search_cpus, tsk_cpus_allowed(p));
+#ifdef CONFIG_TPD
+		if (is_tpd_enable() && is_tpd_task(p))
+			tpd_mask(p, &search_cpus);
+#endif
 		cpumask_and(&search_cpus, &search_cpus, sched_group_cpus(sg));
 		i = find_first_cpu_bit(p, &search_cpus, sg, &avoid_prev_cpu,
 				       &do_rotate, &first_cpu_bit_env);

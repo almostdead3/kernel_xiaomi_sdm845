@@ -17,8 +17,14 @@
 #ifdef CONFIG_SCHED_CORE_CTL
 void core_ctl_check(u64 wallclock);
 int core_ctl_set_boost(bool boost);
+#ifdef CONFIG_CONTROL_CENTER
+extern int core_ctl_op_boost(bool boost, int level);
+#else
+static inline int core_ctl_op_boost(bool boost, int level) { return 0; }
+#endif
 #else
 static inline void core_ctl_check(u64 wallclock) {}
+static inline int core_ctl_op_boost(bool boost, int level) { return 0; }
 static inline int core_ctl_set_boost(bool boost)
 {
 	return 0;

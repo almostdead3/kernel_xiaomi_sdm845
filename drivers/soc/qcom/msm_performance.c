@@ -26,6 +26,9 @@
 #include <linux/input.h>
 #include <linux/battery_saver.h>
 #include <linux/kthread.h>
+#ifdef CONFIG_CONTROL_CENTER
+#include <linux/oem/control_center.h>
+#endif
 
 
 /* To handle cpufreq min/max request */
@@ -58,6 +61,9 @@ static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 	struct cpufreq_policy policy;
 	cpumask_var_t limit_mask;
 	int ret;
+#ifdef CONFIG_CONTROL_CENTER
+	bool boost_on_big_hint = false;
+#endif
 
 	if (is_battery_saver_on())
 		cp = disable;
@@ -101,6 +107,11 @@ static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 		if (cpufreq_get_policy(&policy, i))
 			continue;
 
+#ifdef CONFIG_CONTROL_CENTER
+		if (i == 4 && policy.max == i_cpu_stats->min)
+			boost_on_big_hint = true;
+#endif
+
 		if (cpu_online(i) && (policy.min != i_cpu_stats->min)) {
 			ret = cpufreq_update_policy(i);
 			if (ret)
@@ -110,6 +121,23 @@ static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 			cpumask_clear_cpu(j, limit_mask);
 	}
 	put_online_cpus();
+
+#ifdef CONFIG_CONTROL_CENTER
+	if (boost_on_big_hint) {
+		struct cc_command cc;
+
+		memset(&cc, 0, sizeof(struct cc_command));
+		cc.pid = current->pid;
+		cc.prio = CC_PRIO_HIGH;
+		cc.period_us = 2 * 1000 * 1000; /* us */
+		cc.group = CC_CTL_GROUP_SYSTEM;
+		cc.response = 0;
+		cc.status = 0;
+		cc.type = CC_CTL_TYPE_PERIOD_NONBLOCK;
+		cc.category = CC_CTL_CATEGORY_TB_PLACE_BOOST;
+		cc_tsk_process(&cc);
+	}
+#endif
 
 	return 0;
 }

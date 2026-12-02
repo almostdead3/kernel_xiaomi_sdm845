@@ -268,6 +268,23 @@ static int clk_debug_measure_get(void *data, u64 *val)
 DEFINE_SIMPLE_ATTRIBUTE(clk_measure_fops, clk_debug_measure_get,
 							NULL, "%lld\n");
 
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+extern int get_only_mccc_hw(struct clk_hw **hwptr);
+
+void clk_get_ddr_freq(u64 *val)
+{
+	struct clk_hw *hw = NULL;
+
+	*val = 0;
+	if (IS_ERR_OR_NULL(measure) || get_only_mccc_hw(&hw)) {
+		pr_err("Error finding ddr clk_hw.\n");
+		return;
+	}
+
+	clk_debug_measure_get(hw, val);
+}
+#endif
+
 int clk_debug_measure_add(struct clk_hw *hw, struct dentry *dentry)
 {
 	if (IS_ERR_OR_NULL(measure)) {

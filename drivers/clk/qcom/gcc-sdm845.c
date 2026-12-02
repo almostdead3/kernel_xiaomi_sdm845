@@ -236,6 +236,14 @@ static struct clk_dummy measure_only_bimc_clk = {
 	},
 };
 
+#if defined(CONFIG_CONTROL_CENTER) || defined(CONFIG_HOUSTON)
+int get_only_mccc_hw(struct clk_hw **hwptr)
+{
+	*hwptr = &measure_only_bimc_clk.hw;
+	return 0;
+}
+#endif
+
 static struct clk_dummy measure_only_ipa_2x_clk = {
 	.rrate = 1000,
 	.hw.init = &(struct clk_init_data){

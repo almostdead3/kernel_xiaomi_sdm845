@@ -20,6 +20,9 @@
 #include <linux/err.h>
 #include <linux/power_supply.h>
 #include <linux/thermal.h>
+#ifdef CONFIG_HOUSTON
+#include <oneplus/houston/houston_helper.h>
+#endif
 #include "power_supply.h"
 
 /* exported for the APM Power driver, APM emulation */
@@ -805,6 +808,10 @@ __power_supply_register(struct device *parent,
 	queue_delayed_work(system_power_efficient_wq,
 			   &psy->deferred_register_work,
 			   POWER_SUPPLY_DEFERRED_REGISTER_TIME);
+
+#ifdef CONFIG_HOUSTON
+	ht_register_power_supply(psy);
+#endif
 
 	return psy;
 
