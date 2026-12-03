@@ -20,6 +20,10 @@
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 
+#ifdef CONFIG_PCCORE
+#include <oneplus/pccore/pccore_helper.h>
+#endif
+
 /*********************************************************************
  *                        CPUFREQ INTERFACE                          *
  *********************************************************************/
@@ -144,6 +148,9 @@ struct cpufreq_policy {
 	spinlock_t cc_lock;
 	bool cc_enable;
 #endif
+#ifdef CONFIG_PCCORE
+	unsigned int min_idx;
+#endif
 };
 
 /* Only for ACPI */
@@ -234,6 +241,10 @@ static inline void cpufreq_gov_stats_record_transition(struct cpufreq_policy *po
 #define CPUFREQ_RELATION_L 0  /* lowest frequency at or above target */
 #define CPUFREQ_RELATION_H 1  /* highest frequency below or at target */
 #define CPUFREQ_RELATION_C 2  /* closest frequency to target */
+
+#ifdef CONFIG_PCCORE
+#define CPUFREQ_RELATION_OP 3
+#endif
 
 struct freq_attr {
 	struct attribute attr;
@@ -827,6 +838,10 @@ static inline int cpufreq_table_find_index_ac(struct cpufreq_policy *policy,
 	struct cpufreq_frequency_table *table = policy->freq_table;
 	struct cpufreq_frequency_table *pos, *best = table - 1;
 	unsigned int freq;
+#ifdef CONFIG_PCCORE
+	unsigned int op_mode = get_op_mode();
+	bool op_enable = get_op_select_freq_enable();
+#endif
 
 	cpufreq_for_each_valid_entry(pos, table) {
 		freq = pos->frequency;
@@ -844,8 +859,19 @@ static inline int cpufreq_table_find_index_ac(struct cpufreq_policy *policy,
 			return pos - table;
 
 		/* Choose the closest freq */
+#ifdef CONFIG_PCCORE
+		if (op_enable && op_mode == 1) {
+			if ((target_freq - best->frequency) >
+		((freq - best->frequency) * get_op_limit() / 100))
+				return pos - table;
+		} else {
+			if (target_freq - best->frequency > freq - target_freq)
+				return pos - table;
+		}
+#else
 		if (target_freq - best->frequency > freq - target_freq)
 			return pos - table;
+#endif
 
 		return best - table;
 	}
@@ -860,6 +886,10 @@ static inline int cpufreq_table_find_index_dc(struct cpufreq_policy *policy,
 	struct cpufreq_frequency_table *table = policy->freq_table;
 	struct cpufreq_frequency_table *pos, *best = table - 1;
 	unsigned int freq;
+#ifdef CONFIG_PCCORE
+	unsigned int op_mode = get_op_mode();
+	bool op_enable = get_op_select_freq_enable();
+#endif
 
 	cpufreq_for_each_valid_entry(pos, table) {
 		freq = pos->frequency;
@@ -877,8 +907,20 @@ static inline int cpufreq_table_find_index_dc(struct cpufreq_policy *policy,
 			return pos - table;
 
 		/* Choose the closest freq */
+#ifdef CONFIG_PCCORE
+		if (op_enable && op_mode == 1) {
+			if ((best->frequency - target_freq) <
+					((best->frequency - freq) *
+					(100 - get_op_limit()) / 100))
+				return pos - table;
+		} else {
+			if (best->frequency - target_freq > target_freq - freq)
+				return pos - table;
+		}
+#else
 		if (best->frequency - target_freq > target_freq - freq)
 			return pos - table;
+#endif
 
 		return best - table;
 	}
@@ -890,12 +932,40 @@ static inline int cpufreq_table_find_index_dc(struct cpufreq_policy *policy,
 static inline int cpufreq_table_find_index_c(struct cpufreq_policy *policy,
 					     unsigned int target_freq)
 {
+#ifdef CONFIG_PCCORE
+	unsigned int raw_freq = target_freq * 4 / 5;
+	unsigned int op_mode = get_op_mode();
+	bool op_enable = get_op_select_freq_enable();
+	int idx, prefer_idx;
+
+	target_freq = clamp_val(target_freq, policy->min, policy->max);
+	raw_freq = clamp_val(raw_freq, policy->min, policy->max);
+	if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING) {
+		if (op_enable && op_mode == 2) {
+			prefer_idx = cpufreq_table_find_index_ac(policy,
+			raw_freq);
+			idx = cpufreq_table_find_index_ac(policy, target_freq);
+			return cross_pd(policy->cpu, prefer_idx, idx, true);
+		} else {
+			return cpufreq_table_find_index_ac(policy, target_freq);
+		}
+	} else {
+		if (op_enable && op_mode == 2) {
+			idx = cpufreq_table_find_index_dc(policy, target_freq);
+			prefer_idx = cpufreq_table_find_index_dc(policy, raw_freq);
+			return cross_pd(policy->cpu, prefer_idx, idx, false);
+		} else {
+			return cpufreq_table_find_index_dc(policy, target_freq);
+		}
+	}
+#else
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
 	if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
 		return cpufreq_table_find_index_ac(policy, target_freq);
 	else
 		return cpufreq_table_find_index_dc(policy, target_freq);
+#endif
 }
 
 static inline int cpufreq_frequency_table_target(struct cpufreq_policy *policy,
@@ -913,10 +983,28 @@ static inline int cpufreq_frequency_table_target(struct cpufreq_policy *policy,
 		return cpufreq_table_find_index_h(policy, target_freq);
 	case CPUFREQ_RELATION_C:
 		return cpufreq_table_find_index_c(policy, target_freq);
+#ifdef CONFIG_PCCORE
+	case CPUFREQ_RELATION_OP:
+		return cpufreq_table_find_index_c(policy, target_freq);
+#endif
 	default:
 		pr_err("%s: Invalid relation: %d\n", __func__, relation);
 		return -EINVAL;
 	}
+}
+
+static inline int cpufreq_table_count_valid_entries(const struct cpufreq_policy *policy)
+{
+	struct cpufreq_frequency_table *pos;
+	int count = 0;
+
+	if (unlikely(!policy->freq_table))
+		return 0;
+
+	cpufreq_for_each_valid_entry(pos, policy->freq_table)
+		count++;
+
+	return count;
 }
 #else
 static inline int cpufreq_boost_trigger_state(int state)

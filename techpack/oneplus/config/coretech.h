@@ -1,4 +1,5 @@
 #define CONFIG_HOUSTON 1
+#define CONFIG_PCCORE 1
 #define CONFIG_CONTROL_CENTER 1
 #define CONFIG_IM 1
 #define CONFIG_TPD 1

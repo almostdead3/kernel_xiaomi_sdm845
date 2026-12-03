@@ -5,4 +5,5 @@ obj-$(CONFIG_TPD) += tpd/
 obj-$(CONFIG_OPCHAIN) += uxcore/
 obj-$(CONFIG_OPCHAIN) += uxcore/core/
 obj-$(CONFIG_UXCHAIN) += uxchain/
+obj-$(CONFIG_PCCORE) += pccore/
 obj-$(CONFIG_CPUFREQ_BOUNCING) += cpufreq_bouncing/

@@ -35,6 +35,10 @@
 #include <linux/sched.h>
 #endif
 #include <trace/events/power.h>
+
+#ifdef CONFIG_PCCORE
+#include <oneplus/houston/houston_helper.h>
+#endif
 #ifdef CONFIG_CONTROL_CENTER
 #include <oneplus/control_center/control_center_helper.h>
 #endif
@@ -629,6 +633,12 @@ EXPORT_SYMBOL_GPL(cpufreq_disable_fast_switch);
 unsigned int cpufreq_driver_resolve_freq(struct cpufreq_policy *policy,
 					 unsigned int target_freq)
 {
+#ifdef CONFIG_PCCORE
+	unsigned int min_target;
+#endif
+
+	target_freq = cb_cap(policy, target_freq);
+
 #ifdef CONFIG_CONTROL_CENTER
 	if (likely(policy->cc_enable))
 		target_freq = clamp_val(target_freq, policy->cc_min,
@@ -637,11 +647,70 @@ unsigned int cpufreq_driver_resolve_freq(struct cpufreq_policy *policy,
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 	policy->cached_target_freq = target_freq;
 
+#ifdef CONFIG_PCCORE
+	min_target = clamp_val(policy->min, policy->min, policy->max);
+	policy->min_idx = cpufreq_frequency_table_target(policy,
+		min_target, CPUFREQ_RELATION_L);
+#endif
+
 	if (cpufreq_driver->target_index) {
 		int idx;
+#ifdef CONFIG_PCCORE
+		int dp_level = get_op_level();
+		bool op_enable = get_op_select_freq_enable();
+		int dp_level_mode = get_op_fd_mode();
+		int idx_cache;
 
 		idx = cpufreq_frequency_table_target(policy, target_freq,
+			(op_enable &&
+			(ht_pcc_alwayson() || !ccdm_any_hint()))
+			? CPUFREQ_RELATION_OP : CPUFREQ_RELATION_L);
+		trace_cpu_frequency_select(target_freq,
+			policy->freq_table[idx].frequency, idx, policy->cpu, 1);
+
+		idx_cache = idx;
+		if (op_enable) {
+			if (!ht_pcc_alwayson() && ccdm_any_hint())
+				goto done;
+			if (dp_level_mode == 2) {
+				if (policy->freq_table_sorted ==
+					CPUFREQ_TABLE_SORTED_ASCENDING)
+					idx = find_prefer_pd(policy->cpu,
+						idx, true, dp_level);
+				else
+					idx = find_prefer_pd(policy->cpu,
+						idx, false, dp_level);
+
+			} else if (dp_level_mode == 1) {
+				if (policy->freq_table_sorted ==
+					CPUFREQ_TABLE_SORTED_ASCENDING) {
+
+					if (idx - dp_level >= 0)
+						idx -= dp_level;
+					else
+						idx = 0;
+				} else {
+					int max =
+					cpufreq_table_count_valid_entries(policy)
+					- 1;
+
+					if (idx + dp_level > max)
+						idx = max;
+					else
+						idx += dp_level;
+				}
+			}
+			if (policy->freq_table[idx].frequency < policy->min)
+				idx = policy->min_idx;
+		}
+done:
+		trace_find_freq(idx_cache, target_freq, idx,
+			policy->freq_table[idx].frequency,
+			policy->cpu, op_enable, dp_level_mode, dp_level);
+#else
+		idx = cpufreq_frequency_table_target(policy, target_freq,
 						     CPUFREQ_RELATION_L);
+#endif
 		policy->cached_resolved_idx = idx;
 		return policy->freq_table[idx].frequency;
 	}
@@ -2000,6 +2069,9 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
         ret = cpufreq_driver->fast_switch(policy, target_freq);
+#ifdef CONFIG_PCCORE
+	trace_cpu_frequency_select(target_freq, ret, -2, policy->cpu, 2);
+#endif
 	if (ret)
 		cpufreq_times_record_transition(policy, ret);
 
