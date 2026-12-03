@@ -7,3 +7,4 @@
 #define CONFIG_OPCHAIN 1
 #define CONFIG_UXCHAIN 1
 #define CONFIG_UXCHAIN_V2 1
+#define CONFIG_SF_BOOST 1

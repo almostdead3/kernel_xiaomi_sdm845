@@ -2282,6 +2282,10 @@ struct task_struct {
 	int get_mmlock;
 #endif
 
+#ifdef CONFIG_SF_BOOST
+	int compensate_need;
+#endif
+
 #ifdef CONFIG_IM
 	int im_flag;
 #endif

@@ -1801,6 +1801,10 @@ static int find_lowest_rq(struct task_struct *task)
 		     (im_sf(task) && ccdm_get_hint(CCDM_TB_PLACE_BOOST))))
 			placement_boost = SCHED_BOOST_ON_BIG;
 #endif
+#ifdef CONFIG_SF_BOOST
+		if (task->compensate_need == 2 && tutil > 90)
+			placement_boost = SCHED_BOOST_ON_BIG;
+#endif
 		best_capacity = placement_boost ? 0 : ULONG_MAX;
 
 		rcu_read_lock();

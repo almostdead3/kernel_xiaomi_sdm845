@@ -7843,8 +7843,18 @@ static inline bool
 bias_to_waker_cpu(struct task_struct *p, int cpu, struct cpumask *rtg_target)
 {
 	int rtg_target_cpu = rtg_target ? cpumask_first(rtg_target) : cpu;
+	bool base_test = cpumask_test_cpu(cpu, tsk_cpus_allowed(p));
 
-	return cpumask_test_cpu(cpu, tsk_cpus_allowed(p)) &&
+#ifdef CONFIG_TPD
+	if (is_tpd_enable() && is_tpd_task(p)) {
+		cpumask_t mask = CPU_MASK_ALL;
+
+		tpd_mask(p, &mask);
+		base_test = cpumask_test_cpu(cpu, &mask);
+	}
+#endif
+
+	return base_test &&
 	       cpu_active(cpu) && !cpu_isolated(cpu) &&
 	       capacity_orig_of(cpu) >= capacity_orig_of(rtg_target_cpu) &&
 	       task_fits_max(p, cpu);
