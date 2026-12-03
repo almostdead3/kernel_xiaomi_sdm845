@@ -35,6 +35,10 @@
 #include "sched.h"
 #include "tune.h"
 #include "walt.h"
+
+#ifdef CONFIG_OPCHAIN
+#include <oneplus/uxcore/opchain_helper.h>
+#endif /*CONFIG_OPCHAIN*/
 #include <trace/events/sched.h>
 
 #ifdef CONFIG_HOUSTON
@@ -596,6 +600,36 @@ static void update_min_vruntime(struct cfs_rq *cfs_rq)
 	cfs_rq->min_vruntime_copy = cfs_rq->min_vruntime;
 #endif
 }
+
+#ifdef CONFIG_UXCHAIN
+static u64 get_min_vruntime(struct cfs_rq *cfs_rq)
+{
+	struct sched_entity *curr = cfs_rq->curr;
+	struct rb_node *leftmost = rb_first_cached(&cfs_rq->tasks_timeline);
+
+	u64 vruntime = cfs_rq->min_vruntime;
+
+	if (curr) {
+		if (curr->on_rq)
+			vruntime = curr->vruntime;
+		else
+			curr = NULL;
+	}
+
+	if (leftmost) {
+		struct sched_entity *se;
+
+		se = rb_entry(leftmost, struct sched_entity, run_node);
+
+		if (!curr)
+			vruntime = se->vruntime;
+		else
+			vruntime = min_vruntime(vruntime, se->vruntime);
+	}
+
+	return min_vruntime(cfs_rq->min_vruntime, vruntime);
+}
+#endif
 
 /*
  * Enqueue an entity into the rb-tree:
@@ -3827,6 +3861,9 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
 	bool renorm = !(flags & ENQUEUE_WAKEUP) || (flags & ENQUEUE_MIGRATED);
 	bool curr = cfs_rq->curr == se;
+#ifdef CONFIG_UXCHAIN
+	bool boost_flag = 0;
+#endif
 
 	/*
 	 * If we're the current task, we must renormalise before calling
@@ -3846,6 +3883,49 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	if (renorm && !curr)
 		se->vruntime += cfs_rq->min_vruntime;
 
+#ifdef CONFIG_UXCHAIN
+	if (entity_is_task(se) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(se);
+#ifdef CONFIG_OPCHAIN
+		if (is_opc_task(tsk, UT_FORE) && !tsk->dynamic_ux)
+			tsk->dynamic_ux = 1;
+#endif
+
+
+#ifdef CONFIG_UXCHAIN_V2
+		if (tsk->static_ux || tsk->dynamic_ux || tsk->fork_by_static_ux || tsk->ux_once) {
+			u64 raw_vruntime;
+			u64 min_vruntime;
+
+			raw_vruntime = se->vruntime;
+			min_vruntime = get_min_vruntime(cfs_rq);
+			se->vruntime = min_vruntime -
+				(sysctl_sched_wakeup_granularity << 3);
+			if (raw_vruntime > se->vruntime)
+				se->vruntime_minus = raw_vruntime - se->vruntime;
+			boost_flag = 1;
+			if (tsk->fork_by_static_ux)
+				tsk->fork_by_static_ux = 0;
+			if (tsk->ux_once)
+				tsk->ux_once = 0;
+		}
+#else
+		if (tsk->static_ux || tsk->dynamic_ux) {
+			u64 raw_vruntime;
+			u64 min_vruntime;
+
+			raw_vruntime = se->vruntime;
+			min_vruntime = get_min_vruntime(cfs_rq);
+			se->vruntime = min_vruntime -
+				(sysctl_sched_wakeup_granularity << 3);
+			if (raw_vruntime > se->vruntime)
+				se->vruntime_minus = raw_vruntime - se->vruntime;
+			boost_flag = 1;
+		}
+#endif
+	}
+#endif
+
 	/*
 	 * When enqueuing a sched_entity, we must:
 	 *   - Update loads to have both entity and cfs_rq synced with now.
@@ -3859,8 +3939,13 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	update_cfs_shares(se);
 	account_entity_enqueue(cfs_rq, se);
 
+#ifdef CONFIG_UXCHAIN
+	if (flags & ENQUEUE_WAKEUP && !boost_flag)
+		place_entity(cfs_rq, se, 0);
+#else
 	if (flags & ENQUEUE_WAKEUP)
 		place_entity(cfs_rq, se, 0);
+#endif
 
 	check_schedstat_required();
 	update_stats_enqueue(cfs_rq, se, flags);
@@ -3950,6 +4035,22 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	se->on_rq = 0;
 	account_entity_dequeue(cfs_rq, se);
 
+#ifdef CONFIG_UXCHAIN
+	if (entity_is_task(se) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(se);
+
+		if ((tsk->static_ux || tsk->dynamic_ux) &&
+			se->vruntime_minus > 0){
+			se->vruntime += se->vruntime_minus;
+			se->vruntime_minus = 0;
+		}
+#ifdef CONFIG_OPCHAIN
+		if (is_opc_task(tsk, UT_FORE) && tsk->dynamic_ux)
+			tsk->dynamic_ux = 0;
+#endif
+	}
+#endif
+
 	/*
 	 * Normalize after update_curr(); which will also have moved
 	 * min_vruntime if @se is the one holding it back. But before doing
@@ -3983,6 +4084,18 @@ check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
 	unsigned long ideal_runtime, delta_exec;
 	struct sched_entity *se;
 	s64 delta;
+
+#ifdef CONFIG_UXCHAIN
+	if (entity_is_task(curr) && sysctl_uxchain_enabled) {
+		struct task_struct *tsk = task_of(curr);
+		u64 wallclock = sched_ktime_clock();
+
+		if ((tsk->static_ux || tsk->dynamic_ux) &&
+			(sysctl_launcher_boost_enabled ||
+			wallclock - tsk->oncpu_time < PREEMPT_DISABLE_NS))
+			return;
+	}
+#endif
 
 	ideal_runtime = sched_slice(cfs_rq, curr);
 	delta_exec = curr->sum_exec_runtime - curr->prev_sum_exec_runtime;
@@ -5137,6 +5250,9 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	int task_new = flags & ENQUEUE_WAKEUP_NEW;
 #endif
 
+#ifdef CONFIG_OPCHAIN
+	opc_task_switch(true, cpu_of(rq), p, 0);
+#endif
 #ifdef CONFIG_SCHED_WALT
 	p->misfit = !task_fits_max(p, rq->cpu);
 #endif
@@ -5233,6 +5349,9 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	struct cfs_rq *cfs_rq;
 	struct sched_entity *se = &p->se;
 	int task_sleep = flags & DEQUEUE_SLEEP;
+#ifdef CONFIG_OPCHAIN
+	opc_task_switch(false, cpu_of(rq), p, rq->clock);
+#endif /*CONFIG_OPCHAIN*/
 
 	for_each_sched_entity(se) {
 		cfs_rq = cfs_rq_of(se);
@@ -7131,6 +7250,9 @@ struct find_best_target_env {
 	bool need_idle;
 	int placement_boost;
 	bool avoid_prev_cpu;
+#ifdef CONFIG_OPCHAIN
+	int op_path;
+#endif /*CONFIG_OPCHAIN*/
 };
 
 #ifdef CONFIG_SCHED_WALT
@@ -7303,6 +7425,21 @@ retry:
 
 			cpumask_clear_cpu(i, &search_cpus);
 
+#ifdef CONFIG_UXCHAIN
+			if (current->static_ux == 1 &&
+				current->group_leader == current && sysctl_uxchain_enabled &&
+				sysctl_launcher_boost_enabled && i == smp_processor_id())
+				continue;
+
+			if (sysctl_uxchain_enabled && ux_thread(p)) {
+				struct rq *rq = cpu_rq(i);
+				struct task_struct *tsk = rq->curr;
+
+				if (ux_thread(tsk) || tsk->normal_prio <= 100)
+					continue;
+			}
+#endif
+
 			trace_sched_cpu_util(i);
 			if (!cpu_online(i) || cpu_isolated(i))
 				continue;
@@ -7320,7 +7457,12 @@ retry:
 			 * so prev_cpu will receive a negative bias due to the double
 			 * accounting. However, the blocked utilization may be zero.
 			 */
+#ifdef CONFIG_OPCHAIN
+			wake_util = opc_cpu_util(cpu_util_wake(i, p),
+					i, p, fbt_env->op_path);
+#else
 			wake_util = cpu_util_wake(i, p);
+#endif
 			new_util = wake_util + task_util(p);
 			spare_cap = capacity_orig_of(i) - wake_util;
 
@@ -7621,6 +7763,28 @@ retry:
 			target_cpu = isolated_candidate;
 	}
 
+#ifdef CONFIG_UXCHAIN
+	if (sysctl_uxchain_enabled && ux_thread(p) && target_cpu == -1) {
+		struct sched_cluster *cluster;
+
+		for_each_sched_cluster(cluster) {
+
+			for_each_cpu_and(i, tsk_cpus_allowed(p),
+					&cluster->cpus) {
+				struct rq *rq = cpu_rq(i);
+				struct task_struct *tsk = rq->curr;
+
+				if (!ux_thread(tsk) && tsk->normal_prio > 100) {
+					target_cpu = i;
+					break;
+				}
+			}
+			if (target_cpu != -1)
+				break;
+		}
+	}
+#endif
+
 	/*
 	 * - It is possible for target and backup
 	 *   to select same CPU - if so, drop backup
@@ -7766,6 +7930,22 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 	struct find_best_target_env fbt_env;
 	u64 start_t = 0;
 	int fastpath = 0;
+#ifdef CONFIG_OPCHAIN
+	bool is_uxtop = is_opc_task(p, UT_FORE);
+#endif /*CONFIG_OPCHAIN*/
+
+#if defined(CONFIG_HOUSTON) && defined(CONFIG_OPCHAIN)
+	if (is_uxtop && task_util(current) >= task_util(p)) {
+		ht_rtg_list_add_tail(current);
+	}
+#endif
+#ifdef CONFIG_UXCHAIN
+	if (p->static_ux == 1 && p->group_leader == p && !im_launcher(p) &&
+		sysctl_uxchain_enabled && sysctl_launcher_boost_enabled) {
+		if (cpu_online(GOLD_PLUS_CPU) && !cpu_isolated(GOLD_PLUS_CPU))
+			return GOLD_PLUS_CPU;
+	}
+#endif
 
 	if (trace_sched_task_util_enabled())
 		start_t = sched_clock();
@@ -7791,6 +7971,9 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 
 	fbt_env.placement_boost = task_boost_policy(p);
 	fbt_env.avoid_prev_cpu = false;
+#ifdef CONFIG_OPCHAIN
+	fbt_env.op_path = 0;
+#endif
 
 	if (prefer_idle || fbt_env.need_idle)
 		sync = 0;
@@ -7798,7 +7981,12 @@ static int select_energy_cpu_brute(struct task_struct *p, int prev_cpu, int sync
 	if (sysctl_sched_sync_hint_enable && sync) {
 		int cpu = smp_processor_id();
 
+#ifdef CONFIG_OPCHAIN
+		if (bias_to_waker_cpu(p, cpu, rtg_target) &&
+				opc_check_uxtop_cpu(is_uxtop, cpu)) {
+#else
 		if (bias_to_waker_cpu(p, cpu, rtg_target)) {
+#endif /*CONFIG_OPCHAIN*/
 			schedstat_inc(p->se.statistics.nr_wakeups_secb_sync);
 			schedstat_inc(this_rq()->eas_stats.secb_sync);
 			target_cpu = cpu;
@@ -8619,6 +8807,10 @@ enum group_type {
 #define LBF_BIG_TASK_ACTIVE_BALANCE 0x80
 #define LBF_IGNORE_BIG_TASKS 0x100
 #define LBF_IGNORE_PREFERRED_CLUSTER_TASKS 0x200
+#ifdef CONFIG_OPCHAIN
+#define LBF_IGNORE_UX_TOP 0x800
+#define LBF_IGNORE_SLAVE 0xC00
+#endif /*CONFIG_OPCHAIN*/
 #define LBF_MOVED_RELATED_THREAD_GROUP_TASK 0x400
 
 struct lb_env {
@@ -8817,6 +9009,13 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 		return 0;
 #endif
 
+#ifdef CONFIG_OPCHAIN
+	if (env->flags & LBF_IGNORE_UX_TOP && is_opc_task(p, UT_FORE))
+		return 0;
+	if (env->flags & LBF_IGNORE_SLAVE && UTASK_SLAVE(p))
+		return 0;
+#endif
+
 	if (task_running(env->src_rq, p)) {
 		schedstat_inc(p->se.statistics.nr_failed_migrations_running);
 		return 0;
@@ -8908,6 +9107,9 @@ static int detach_tasks(struct lb_env *env)
 	int detached = 0;
 	int orig_loop = env->loop;
 
+#ifdef CONFIG_OPCHAIN
+	int src_claim = opc_get_claim_on_cpu(env->src_cpu);
+#endif /*CONFIG_OPCHAIN*/
 	lockdep_assert_held(&env->src_rq->lock);
 
 	if (env->imbalance <= 0)
@@ -8916,8 +9118,18 @@ static int detach_tasks(struct lb_env *env)
 	if (!same_cluster(env->dst_cpu, env->src_cpu))
 		env->flags |= LBF_IGNORE_PREFERRED_CLUSTER_TASKS;
 
+#ifdef CONFIG_OPCHAIN
+	if (cpu_capacity(env->dst_cpu) < cpu_capacity(env->src_cpu)) {
+		env->flags |= LBF_IGNORE_BIG_TASKS;
+		if (src_claim == 1)
+			env->flags |= LBF_IGNORE_UX_TOP | LBF_IGNORE_SLAVE;
+		else if (src_claim == -1)
+			env->flags |= LBF_IGNORE_SLAVE;
+	}
+#else
 	if (cpu_capacity(env->dst_cpu) < cpu_capacity(env->src_cpu))
 		env->flags |= LBF_IGNORE_BIG_TASKS;
+#endif /*CONFIG_OPCHAIN*/
 
 redo:
 	while (!list_empty(tasks)) {
@@ -9004,6 +9216,10 @@ next:
 		tasks = &env->src_rq->cfs_tasks;
 		env->flags &= ~(LBF_IGNORE_BIG_TASKS |
 				LBF_IGNORE_PREFERRED_CLUSTER_TASKS);
+#ifdef CONFIG_OPCHAIN
+		if (env->flags & LBF_IGNORE_SLAVE)
+			env->flags &= ~LBF_IGNORE_SLAVE;
+#endif /*CONFIG_OPCHAIN*/
 		env->loop = orig_loop;
 		goto redo;
 	}

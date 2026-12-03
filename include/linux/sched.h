@@ -133,6 +133,20 @@ struct sched_attr {
 	u64 sched_period;
 };
 
+#ifdef CONFIG_UXCHAIN
+#define GOLD_PLUS_CPU 7
+#define PREEMPT_DISABLE_NS 10000000
+extern int sysctl_uxchain_enabled;
+extern int sysctl_launcher_boost_enabled;
+extern void uxchain_mutex_list_add(struct task_struct *task,
+	struct list_head *entry, struct list_head *head, struct mutex *lock);
+extern void uxchain_dynamic_ux_boost(struct task_struct *owner,
+	struct task_struct *task);
+extern void uxchain_dynamic_ux_reset(struct task_struct *task);
+extern struct task_struct *get_futex_owner(u32 __user *uaddr2);
+extern int ux_thread(struct task_struct *task);
+#endif
+
 struct futex_pi_state;
 struct robust_list_head;
 struct bio_list;
@@ -1590,6 +1604,9 @@ struct sched_entity {
 	u64			sum_exec_runtime;
 	u64			vruntime;
 	u64			prev_sum_exec_runtime;
+#ifdef CONFIG_UXCHAIN
+	u64				vruntime_minus;
+#endif
 
 	u64			nr_migrations;
 
@@ -2241,6 +2258,30 @@ struct task_struct {
 	u64 nice_effect_ts;
 	int cached_prio;
 #endif
+#ifdef CONFIG_OPCHAIN
+	u64 utask_tag;
+	u64 utask_tag_base;
+	int etask_claim;
+	int claim_cpu;
+	bool utask_slave;
+#endif
+
+#ifdef CONFIG_UXCHAIN
+	int static_ux;
+	int dynamic_ux;
+	int ux_depth;
+	u64 oncpu_time;
+	int	prio_saved;
+	int	saved_flag;
+#endif
+
+#ifdef CONFIG_UXCHAIN_V2
+	int fork_by_static_ux;
+	int ux_once;
+	u64 get_mmlock_ts;
+	int get_mmlock;
+#endif
+
 #ifdef CONFIG_IM
 	int im_flag;
 #endif

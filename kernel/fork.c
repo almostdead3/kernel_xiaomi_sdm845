@@ -572,6 +572,30 @@ static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 
 	kcov_task_init(tsk);
 
+#ifdef CONFIG_UXCHAIN
+	tsk->static_ux = 0;
+	tsk->dynamic_ux = 0;
+	tsk->ux_depth = 0;
+	tsk->oncpu_time = 0;
+	tsk->prio_saved = 0;
+	tsk->saved_flag = 0;
+#endif
+
+#ifdef CONFIG_UXCHAIN_V2
+	tsk->fork_by_static_ux = 0;
+	tsk->ux_once = 0;
+	tsk->get_mmlock = 0;
+	tsk->get_mmlock_ts = 0;
+#endif
+
+#ifdef CONFIG_OPCHAIN
+	tsk->utask_tag = 0;
+	tsk->utask_tag_base = 0;
+	tsk->etask_claim = 0;
+	tsk->claim_cpu = -1;
+	tsk->utask_slave = 0;
+#endif
+
 #ifdef CONFIG_ONEPLUS_FG_OPT
 	tsk->fuse_boost = 0;
 #endif

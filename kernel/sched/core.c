@@ -77,6 +77,10 @@
 #include <linux/frame.h>
 #include <linux/prefetch.h>
 #include <linux/irq.h>
+#ifdef CONFIG_UXCHAIN_V2
+#include <linux/rwsem.h>
+#endif
+#include <linux/oem/cpufreq_bouncing.h>
 #include <linux/cpufreq_times.h>
 #include <linux/sched/loadavg.h>
 #include <linux/cgroup-defs.h>
@@ -1017,6 +1021,24 @@ static inline void check_class_changed(struct rq *rq, struct task_struct *p,
 void check_preempt_curr(struct rq *rq, struct task_struct *p, int flags)
 {
 	const struct sched_class *class;
+
+#ifdef CONFIG_UXCHAIN
+	u64 wallclock = sched_ktime_clock();
+
+	if (sysctl_uxchain_enabled &&
+		(sysctl_launcher_boost_enabled ||
+		wallclock - rq->curr->oncpu_time < PREEMPT_DISABLE_NS) &&
+		(rq->curr->static_ux || rq->curr->dynamic_ux) &&
+		!(p->flags & PF_WQ_WORKER) && !task_has_rt_policy(p))
+		return;
+#endif
+#ifdef CONFIG_UXCHAIN_V2
+	if (sysctl_uxchain_v2 &&
+		wallclock - rq->curr->get_mmlock_ts < PREEMPT_DISABLE_RWSEM &&
+		rq->curr->get_mmlock &&
+		!(p->flags & PF_WQ_WORKER) && !task_has_rt_policy(p))
+		return;
+#endif
 
 	if (p->sched_class == rq->curr->sched_class) {
 		rq->curr->sched_class->check_preempt_curr(rq, p, flags);
@@ -2645,6 +2667,11 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 	RB_CLEAR_NODE(&p->pushable_dl_tasks);
 #endif
 
+#ifdef CONFIG_UXCHAIN_V2
+	if (current->static_ux && sysctl_uxchain_v2 && sysctl_launcher_boost_enabled)
+		p->fork_by_static_ux = 1;
+#endif
+
 	put_cpu();
 	return 0;
 }
@@ -3746,6 +3773,10 @@ static void __sched notrace __schedule(bool preempt)
 		rq->curr = next;
 		++*switch_count;
 
+#ifdef CONFIG_UXCHAIN
+		prev->oncpu_time = 0;
+		next->oncpu_time = wallclock;
+#endif
 		trace_sched_switch(preempt, prev, next);
 #ifdef CONFIG_HOUSTON
 		ht_sched_switch_update(prev, next);
@@ -6302,6 +6333,7 @@ int sched_isolate_cpu(int cpu)
 	update_max_interval();
 	sched_update_group_capacities(cpu);
 
+	cb_reset(cpu, start_time);
 out:
 	cpu_maps_update_done();
 	trace_sched_isolate(cpu, cpumask_bits(cpu_isolated_mask)[0],
@@ -6323,6 +6355,8 @@ int sched_unisolate_cpu_unlocked(int cpu)
 
 	if (trace_sched_isolate_enabled())
 		start_time = sched_clock();
+
+	cb_reset(cpu, start_time);
 
 	if (!cpu_isolation_vote[cpu]) {
 		ret_code = -EINVAL;

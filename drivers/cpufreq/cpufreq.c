@@ -40,6 +40,7 @@
 #endif
 #ifdef CONFIG_TPD
 #include <linux/oem/tpd.h>
+#include <linux/oem/cpufreq_bouncing.h>
 #endif
 
 static LIST_HEAD(cpufreq_policy_list);
@@ -1994,6 +1995,8 @@ unsigned int cpufreq_driver_fast_switch(struct cpufreq_policy *policy,
 					unsigned int target_freq)
 {
 	int ret;
+
+	target_freq = cb_cap(policy, target_freq);
 	target_freq = clamp_val(target_freq, policy->min, policy->max);
 
         ret = cpufreq_driver->fast_switch(policy, target_freq);
@@ -2096,6 +2099,8 @@ int __cpufreq_driver_target(struct cpufreq_policy *policy,
 
 	if (cpufreq_disabled())
 		return -ENODEV;
+
+	target_freq = cb_cap(policy, target_freq);
 
 #ifdef CONFIG_CONTROL_CENTER
 	if (likely(policy->cc_enable))

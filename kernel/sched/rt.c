@@ -11,6 +11,10 @@
 #include <linux/irq_work.h>
 #include <trace/events/sched.h>
 
+#ifdef CONFIG_OPCHAIN
+#include <oneplus/uxcore/opchain_helper.h>
+#endif
+
 #include "walt.h"
 #ifdef CONFIG_CONTROL_CENTER
 #include <linux/oem/control_center.h>
@@ -1771,6 +1775,9 @@ static int find_lowest_rq(struct task_struct *task)
 	int start_cpu = walt_start_cpu(prev_cpu);
 	bool do_rotate = false;
 	bool avoid_prev_cpu = false;
+#ifdef CONFIG_OPCHAIN
+	bool best_cpu_is_claimed = false;
+#endif
 
 	/* Make sure the mask is initialized first */
 	if (unlikely(!lowest_mask))
@@ -1850,11 +1857,33 @@ retry:
 		while ((cpu = cpumask_next(cpu, &search_cpu)) < nr_cpu_ids) {
 			cpumask_clear_cpu(cpu, &search_cpu);
 
+#ifdef CONFIG_UXCHAIN
+			{
+				struct rq *rq = cpu_rq(cpu);
+				struct task_struct *tsk = rq->curr;
+
+				if (tsk->static_ux && tsk == tsk->group_leader &&
+					sysctl_launcher_boost_enabled && sysctl_uxchain_enabled)
+					continue;
+			}
+#endif
+
 			/*
 			 * Don't use capcity_curr_of() since it will
 			 * double count rt task load.
 			 */
 			util = cpu_util(cpu);
+
+#ifdef CONFIG_OPCHAIN
+			if (best_cpu_is_claimed) {
+				best_cpu_idle_idx = cpu_idle_idx;
+				best_cpu_util_cum = util_cum;
+				best_cpu_util = util;
+				best_cpu = cpu;
+				best_cpu_is_claimed = false;
+				continue;
+			}
+#endif
 
 			if (avoid_prev_cpu && cpu == prev_cpu)
 				continue;
@@ -1899,6 +1928,14 @@ retry:
 					continue;
 			}
 
+#ifdef CONFIG_OPCHAIN
+			if (opc_get_claim_on_cpu(cpu)) {
+				if (best_cpu != -1)
+					continue;
+				else
+					best_cpu_is_claimed = true;
+			}
+#endif
 			best_cpu_idle_idx = cpu_idle_idx;
 			best_cpu_util_cum = util_cum;
 			best_cpu_util = util;
