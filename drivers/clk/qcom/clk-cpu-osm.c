@@ -798,6 +798,9 @@ static int osm_cpufreq_cpu_init(struct cpufreq_policy *policy)
 		goto err;
 	}
 
+	/* Cap max frequency (kHz): little = CPU0-3, big = CPU4-7 */
+	policy->cpuinfo.max_freq = policy->max = policy->cpu < 4 ? 1516800 : 2476800;
+
 	policy->cpuinfo.transition_latency = MIN_RATE_LIMIT_US;
 	policy->driver_data = c;
 	cpumask_copy(policy->cpus, &c->related_cpus);
